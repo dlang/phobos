@@ -898,7 +898,7 @@ Throws: `ErrnoException` on failure if closing the file.
             auto f2 = f;
             f2.detach();
         }
-        assert(f._p.refs == 1);
+        assert(atomicLoad(f._p.refs) == 1);
         f.close();
     }
 
