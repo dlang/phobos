@@ -1172,15 +1172,15 @@ struct JSONValue
      *
      * $(I options) can be used to tweak the conversion behavior
      */
-    string toPrettyString(in JSONOptions options = JSONOptions.none) const @safe
+    string toPrettyString(in JSONOptions options = JSONOptions.none, in string indentText = "    ") const @safe
     {
-        return toJSON(this, true, options);
+        return toJSON(this, true, options, indentText);
     }
 
     ///
-    void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none) const
+    void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none, in string indentText = "    ") const
     {
-        toJSON(sink, this, true, options);
+        toJSON(sink, this, true, options, indentText);
     }
 }
 
@@ -1777,10 +1777,10 @@ If `pretty` is false no whitespaces are generated.
 If `pretty` is true serialized string is formatted to be human-readable.
 Set the $(LREF JSONOptions.specialFloatLiterals) flag is set in `options` to encode NaN/Infinity as strings.
 */
-string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none) @safe
+string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none, in string indentText = "    ") @safe
 {
     auto json = appender!string();
-    toJSON(json, root, pretty, options);
+    toJSON(json, root, pretty, options, indentText);
     return json.data;
 }
 
@@ -1789,7 +1789,8 @@ void toJSON(Out)(
     auto ref Out json,
     const ref JSONValue root,
     in bool pretty = false,
-    in JSONOptions options = JSONOptions.none)
+    in JSONOptions options = JSONOptions.none,
+    in string indentText = "    ")
 if (isOutputRange!(Out,char))
 {
     void toStringImpl(Char)(string str)
@@ -1877,7 +1878,7 @@ if (isOutputRange!(Out,char))
         {
             if (pretty)
                 foreach (i; 0 .. indentLevel + additionalIndent)
-                    json.put("    ");
+                    json.put(indentText);
         }
         void putEOL()
         {
@@ -2754,6 +2755,27 @@ pure nothrow @safe unittest
 
     auto app = appender!string();
     j.toPrettyString(app);
+
+    assert(app.data == s, app.data);
+}
+
+@safe unittest
+{
+    import std.array : appender;
+    import std.format.write : formattedWrite;
+
+    string s =
+`{
+        "a": [
+                1,
+                2,
+                3
+        ]
+}`;
+    JSONValue j = parseJSON(s);
+
+    auto app = appender!string();
+    j.toPrettyString(app, JSONOptions.none, "        ");
 
     assert(app.data == s, app.data);
 }
