@@ -1771,11 +1771,13 @@ if (isSomeFiniteCharInputRange!T)
 /**
 Takes a tree of JSON values and returns the serialized string.
 
-Any Object types will be serialized in a key-sorted order.
+Params:
+    pretty = write whitespace to make the output human-readable
+    indent = amount of spaces to indent with when `pretty` is true
 
-If `pretty` is false no whitespaces are generated.
-If `pretty` is true serialized string is formatted to be human-readable.
-Set the $(LREF JSONOptions.specialFloatLiterals) flag is set in `options` to encode NaN/Infinity as strings.
+Notes:
+    - Set the $(LREF JSONOptions.specialFloatLiterals) flag is set in `options` to encode NaN/Infinity as strings.
+    - Any Object types will be serialized in a key-sorted order.
 */
 string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none, in ushort indent = 4) @safe
 {
