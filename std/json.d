@@ -1171,14 +1171,37 @@ struct JSONValue
      * also passes $(I true) as $(I pretty) argument.
      *
      * $(I options) can be used to tweak the conversion behavior
+     *
+     * Params:
+     *     indent = amount of indentation
      */
     string toPrettyString(in JSONOptions options = JSONOptions.none, in ushort indent = 4) const @safe
+    {
+        return toJSON(this, true, options, " ".replicate(indent));
+    }
+
+    /***
+     * Implicitly calls `toJSON` on this JSONValue, like `toString`, but
+     * also passes $(I true) as $(I pretty) argument.
+     *
+     * $(I options) can be used to tweak the conversion behavior
+     *
+     * Params:
+     *     indent = string that is used for indenting
+     */
+    string toPrettyString(in JSONOptions options = JSONOptions.none, in string indent) const @safe
     {
         return toJSON(this, true, options, indent);
     }
 
     ///
     void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none, in ushort indent = 4) const
+    {
+        toJSON(sink, this, true, options, " ".replicate(indent));
+    }
+
+    ///
+    void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none, in string indent) const
     {
         toJSON(sink, this, true, options, indent);
     }
@@ -1779,11 +1802,37 @@ Notes:
     - Set the $(LREF JSONOptions.specialFloatLiterals) flag is set in `options` to encode NaN/Infinity as strings.
     - Any Object types will be serialized in a key-sorted order.
 */
-string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none, in ushort indent = 4) @safe
+string toJSON(
+    const ref JSONValue root,
+    in bool pretty = false,
+    in JSONOptions options = JSONOptions.none,
+    in ushort indent = 4) @safe
+{
+    auto json = appender!string();
+    toJSON(json, root, pretty, options, " ".replicate(indent));
+    return json.data;
+}
+
+string toJSON(
+    const ref JSONValue root,
+    in bool pretty = false,
+    in JSONOptions options = JSONOptions.none,
+    in string indent) @safe
 {
     auto json = appender!string();
     toJSON(json, root, pretty, options, indent);
     return json.data;
+}
+
+void toJSON(Out)(
+  auto ref Out json,
+  const ref JSONValue root,
+  in bool pretty = false,
+  in JSONOptions options = JSONOptions.none,
+  in ushort indent = 4)
+if (isOutputRange!(Out,char))
+{
+  toJSON(json, root, pretty, options, " ".replicate(indent));
 }
 
 ///
@@ -1792,7 +1841,7 @@ void toJSON(Out)(
     const ref JSONValue root,
     in bool pretty = false,
     in JSONOptions options = JSONOptions.none,
-    in ushort indent = 4)
+    in string indent)
 if (isOutputRange!(Out,char))
 {
     void toStringImpl(Char)(string str)
@@ -1880,7 +1929,7 @@ if (isOutputRange!(Out,char))
         {
             if (pretty)
                 foreach (i; 0 .. indentLevel + additionalIndent)
-                    json.put(" ".replicate(indent));
+                    json.put(indent);
         }
         void putEOL()
         {
@@ -2778,6 +2827,28 @@ pure nothrow @safe unittest
 
     auto app = appender!string();
     j.toPrettyString(app, JSONOptions.none, 8);
+
+    assert(app.data == s, app.data);
+}
+
+// https://github.com/dlang/phobos/pull/11168#issuecomment-7283273464
+@safe unittest
+{
+    import std.array : appender;
+    import std.format.write : formattedWrite;
+
+    string s =
+`{
+        "a": [
+                1,
+                2,
+                3
+        ]
+}`;
+    JSONValue j = parseJSON(s);
+
+    auto app = appender!string();
+    j.toPrettyString(app, JSONOptions.none, "        ");
 
     assert(app.data == s, app.data);
 }
