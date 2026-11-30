@@ -1172,15 +1172,15 @@ struct JSONValue
      *
      * $(I options) can be used to tweak the conversion behavior
      */
-    string toPrettyString(in JSONOptions options = JSONOptions.none, in string indentText = "    ") const @safe
+    string toPrettyString(in JSONOptions options = JSONOptions.none, in ushort indent = 4) const @safe
     {
-        return toJSON(this, true, options, indentText);
+        return toJSON(this, true, options, indent);
     }
 
     ///
-    void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none, in string indentText = "    ") const
+    void toPrettyString(Out)(Out sink, in JSONOptions options = JSONOptions.none, in ushort indent = 4) const
     {
-        toJSON(sink, this, true, options, indentText);
+        toJSON(sink, this, true, options, indent);
     }
 }
 
@@ -1777,10 +1777,10 @@ If `pretty` is false no whitespaces are generated.
 If `pretty` is true serialized string is formatted to be human-readable.
 Set the $(LREF JSONOptions.specialFloatLiterals) flag is set in `options` to encode NaN/Infinity as strings.
 */
-string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none, in string indentText = "    ") @safe
+string toJSON(const ref JSONValue root, in bool pretty = false, in JSONOptions options = JSONOptions.none, in ushort indent = 4) @safe
 {
     auto json = appender!string();
-    toJSON(json, root, pretty, options, indentText);
+    toJSON(json, root, pretty, options, indent);
     return json.data;
 }
 
@@ -1790,7 +1790,7 @@ void toJSON(Out)(
     const ref JSONValue root,
     in bool pretty = false,
     in JSONOptions options = JSONOptions.none,
-    in string indentText = "    ")
+    in ushort indent = 4)
 if (isOutputRange!(Out,char))
 {
     void toStringImpl(Char)(string str)
@@ -1878,7 +1878,7 @@ if (isOutputRange!(Out,char))
         {
             if (pretty)
                 foreach (i; 0 .. indentLevel + additionalIndent)
-                    json.put(indentText);
+                    json.put(" ".replicate(indent));
         }
         void putEOL()
         {
@@ -2775,7 +2775,7 @@ pure nothrow @safe unittest
     JSONValue j = parseJSON(s);
 
     auto app = appender!string();
-    j.toPrettyString(app, JSONOptions.none, "        ");
+    j.toPrettyString(app, JSONOptions.none, 8);
 
     assert(app.data == s, app.data);
 }
