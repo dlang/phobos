@@ -1028,6 +1028,12 @@ struct SharedFreeList(ParentAllocator,
     static assert(ParentAllocator.alignment >= Node.alignof);
     private Node* _root;
 
+    // `@system` because only safe to call while holding `lock`
+    private Node** unsharedRoot() shared @system
+    {
+        return cast(Node**) &_root;
+    }
+
     /// Standard primitives.
     enum uint alignment = ParentAllocator.alignment;
 
@@ -1061,15 +1067,16 @@ struct SharedFreeList(ParentAllocator,
 
         // Try to pop off the freelist
         lock.lock();
-        if (!_root)
+        auto root = () @trusted { return unsharedRoot(); }();
+        if (!*root)
         {
             lock.unlock();
             return allocateFresh(bytes);
         }
         else
         {
-            auto oldRoot = _root;
-            _root = _root.next;
+            auto oldRoot = *root;
+            *root = oldRoot.next;
             decNodes();
             lock.unlock();
             return (cast(ubyte*) oldRoot)[0 .. bytes];
@@ -1087,10 +1094,11 @@ struct SharedFreeList(ParentAllocator,
     {
         if (!nodesFull && freeListEligible(b.length))
         {
-            auto newRoot = cast(shared Node*) b.ptr;
+            auto newRoot = cast(Node*) b.ptr;
             lock.lock();
-            newRoot.next = _root;
-            _root = newRoot;
+            auto root = () @trusted { return unsharedRoot(); }();
+            newRoot.next = *root;
+            *root = newRoot;
             incNodes();
             lock.unlock();
             return true;
@@ -1107,6 +1115,7 @@ struct SharedFreeList(ParentAllocator,
         bool result = false;
         lock.lock();
         scope(exit) lock.unlock();
+        auto root = () @trusted { return unsharedRoot(); }();
         static if (__traits(hasMember, ParentAllocator, "deallocateAll"))
         {
             result = parent.deallocateAll();
@@ -1114,7 +1123,7 @@ struct SharedFreeList(ParentAllocator,
         else static if (__traits(hasMember, ParentAllocator, "deallocate"))
         {
             result = true;
-            for (auto n = _root; n;)
+            for (auto n = *root; n;)
             {
                 auto tmp = n.next;
                 if (!parent.deallocate((cast(ubyte*) n)[0 .. max]))
@@ -1122,7 +1131,7 @@ struct SharedFreeList(ParentAllocator,
                 n = tmp;
             }
         }
-        _root = null;
+        *root = null;
         resetNodes();
         return result;
     }
@@ -1137,15 +1146,16 @@ struct SharedFreeList(ParentAllocator,
     {
         lock.lock();
         scope(exit) lock.unlock();
+        auto root = () @trusted { return unsharedRoot(); }();
 
-        for (auto n = _root; n;)
+        for (auto n = *root; n;)
         {
             auto tmp = n.next;
             parent.deallocate((cast(ubyte*) n)[0 .. max]);
             n = tmp;
         }
 
-        _root = null;
+        *root = null;
         resetNodes();
     }
 }
