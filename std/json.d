@@ -1173,6 +1173,7 @@ struct JSONValue
      * $(I options) can be used to tweak the conversion behavior
      *
      * Params:
+     *     options = settings that change the serialization
      *     indent = amount of indentation
      */
     string toPrettyString(in JSONOptions options = JSONOptions.none, in ushort indent = 4) const @safe
@@ -1187,6 +1188,7 @@ struct JSONValue
      * $(I options) can be used to tweak the conversion behavior
      *
      * Params:
+     *     options = settings that change the serialization
      *     indent = string that is used for indenting
      */
     string toPrettyString(in JSONOptions options = JSONOptions.none, in string indent) const @safe
