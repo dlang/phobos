@@ -1214,51 +1214,54 @@ else @system unittest
 
 @system unittest
 {
+    import core.atomic : atomicLoad;
     import std.experimental.allocator.mallocator : Mallocator;
     static shared SharedFreeList!(Mallocator, 64, 128, 10) a;
     auto b = a.allocate(100);
     // Ensure deallocate inherits from parent
     () nothrow @nogc { a.deallocate(b); }();
-    assert(a.nodes == 1);
+    assert(atomicLoad(a.nodes) == 1);
     b = [];
     assert((() nothrow @nogc => a.deallocateAll())());
-    assert(a.nodes == 0);
+    assert(atomicLoad(a.nodes) == 0);
 }
 
 @system unittest
 {
+    import core.atomic : atomicLoad;
     import std.experimental.allocator.mallocator : Mallocator;
     static shared SharedFreeList!(Mallocator, 64, 128, 10) a;
     auto b = a.allocate(100);
     auto c = a.allocate(100);
     // Ensure deallocate inherits from parent
     () nothrow @nogc { a.deallocate(c); }();
-    assert(a.nodes == 1);
+    assert(atomicLoad(a.nodes) == 1);
     c = [];
     a.minimize();
-    assert(a.nodes == 0);
+    assert(atomicLoad(a.nodes) == 0);
     () nothrow @nogc { a.deallocate(b); }();
-    assert(a.nodes == 1);
+    assert(atomicLoad(a.nodes) == 1);
     b = [];
     a.minimize();
-    assert(a.nodes == 0);
+    assert(atomicLoad(a.nodes) == 0);
 }
 
 @system unittest
 {
+    import core.atomic : atomicLoad;
     import std.experimental.allocator.mallocator : Mallocator;
     static shared SharedFreeList!(Mallocator, 64, 128, 10) a;
     auto b = a.allocate(100);
     auto c = a.allocate(100);
-    assert(a.nodes == 0);
+    assert(atomicLoad(a.nodes) == 0);
     // Ensure deallocate inherits from parent
     () nothrow @nogc { a.deallocate(b); }();
     () nothrow @nogc { a.deallocate(c); }();
-    assert(a.nodes == 2);
+    assert(atomicLoad(a.nodes) == 2);
     b = [];
     c = [];
     a.minimize();
-    assert(a.nodes == 0);
+    assert(atomicLoad(a.nodes) == 0);
 }
 
 @system unittest
