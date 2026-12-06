@@ -959,6 +959,52 @@ private void closeSpawnStreams(File stdin, File stdout, File stderr, Config conf
         stderr.close();
 }
 
+version (CRuntime_Glibc)
+{
+    /*
+    Returns the glibc function `func` looked up by name at runtime, or null if
+    the glibc in use does not provide it. `func` is the druntime declaration
+    of the function; it is only used to obtain its name and type and is never
+    called or referenced from the generated code.
+
+    Why at runtime: a direct reference to a function that is newer than the
+    oldest supported glibc makes the linker record the versioned symbol (e.g.
+    closefrom@GLIBC_2.34) as a requirement of every program that links Phobos.
+    Such programs then fail to load on an older glibc, even if they never spawn
+    a process. Looking the symbol up with dlsym lets the program load anywhere.
+    See also https://github.com/dlang/phobos/pull/9048
+
+    dlsym(RTLD_DEFAULT, ...) searches the global scope in the order the dynamic
+    linker would use for a direct call, so it finds the function in whichever
+    libc the process is actually using. In a statically linked program there
+    is no dynamic linker and dlsym returns null.
+
+    The result is cached per function in function-local shared statics. The
+    pointer is plain data that is only valid once `initialized` is set, so it
+    is written first (raw) and `initialized` is then published with a release
+    store; a reader that observes `initialized` through an acquire load is
+    thereby guaranteed to see the pointer. Concurrent first callers may each
+    perform the lookup and store the same value, which is harmless. After
+    initialization the pointer never changes, so the raw load is enough.
+    */
+    private typeof(&func) glibcFunction(alias func)() nothrow @nogc @trusted
+    {
+        import core.atomic : atomicLoad, atomicStore, MemoryOrder;
+        import core.sys.linux.dlfcn : dlsym, RTLD_DEFAULT;
+
+        static shared bool initialized;
+        static shared typeof(&func) cached;
+        if (atomicLoad!(MemoryOrder.acq)(initialized))
+            return atomicLoad!(MemoryOrder.raw)(cached);
+
+        enum name = __traits(identifier, func) ~ '\0';
+        auto result = cast(typeof(&func)) dlsym(RTLD_DEFAULT, name.ptr);
+        atomicStore!(MemoryOrder.raw)(cached, result);
+        atomicStore!(MemoryOrder.rel)(initialized, true);
+        return result;
+    }
+}
+
 version (Posix)
 private Pid spawnProcessPosixFork(scope const(char)[] name, scope const(char)*[] argz,
     scope const(char*)* envz, File stdin, File stdout, File stderr,
@@ -1007,6 +1053,14 @@ private Pid spawnProcessPosixFork(scope const(char)[] name, scope const(char)*[]
         close(forkPipe[1]);
         if (config.flags & Config.Flags.detached)
             close(pidPipe[1]);
+    }
+
+    version (CRuntime_Glibc)
+    {
+        // The child must not call dlsym, which is not async-signal-safe, so the
+        // lookup is done here, before the fork.
+        static import core.sys.linux.unistd;
+        auto glibcClosefrom = glibcFunction!(core.sys.linux.unistd.closefrom);
     }
 
     auto id = core.sys.posix.unistd.fork();
@@ -1177,32 +1231,15 @@ private Pid spawnProcessPosixFork(scope const(char)[] name, scope const(char)*[]
                         }
                     }
 
-                    // closefrom may not be available on the version of glibc we build against.
-                    // Until we find a way to perform this check we will try to use dlsym to
-                    // check for the function. See: https://github.com/dlang/phobos/pull/9048
+                    // closefrom is only available in glibc 2.34 and later.
+                    // glibcClosefrom is null if the glibc in use does not have it.
                     version (CRuntime_Glibc)
                     {
-                        void closefrom (int lowfd) {
-                            static bool tryGlibcClosefrom (int lowfd) {
-                                import core.sys.posix.dlfcn : dlopen, dlclose, dlsym, dlerror, RTLD_LAZY;
-
-                                void *handle = dlopen("libc.so.6", RTLD_LAZY);
-                                if (!handle)
-                                    return false;
-                                scope(exit) dlclose(handle);
-
-                                // Clear errors
-                                dlerror();
-                                alias closefromT = extern(C) void function(int) @nogc @system nothrow;
-                                auto closefrom = cast(closefromT) dlsym(handle, "closefrom");
-                                if (dlerror())
-                                    return false;
-
-                                closefrom(lowfd);
-                                return true;
-                            }
-
-                            if (!tryGlibcClosefrom(lowfd))
+                        void closefrom(int lowfd)
+                        {
+                            if (glibcClosefrom !is null)
+                                glibcClosefrom(lowfd);
+                            else
                                 fallback(lowfd);
                         }
                     }
