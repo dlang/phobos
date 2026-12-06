@@ -929,14 +929,44 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
             throw new ProcessException("Not a directory: " ~ cast(string) workDir);
     }
 
-    static int getFD(ref File f) { return core.stdc.stdio.fileno(f.getFP()); }
-
     // Get the file descriptors of the streams.
     // These could potentially be invalid, but that is OK.  If so, later calls
     // to dup2() and close() will just silently fail without causing any harm.
-    auto stdinFD  = getFD(stdin);
-    auto stdoutFD = getFD(stdout);
-    auto stderrFD = getFD(stderr);
+    int[3] stdioFDs = [processStreamFD(stdin), processStreamFD(stdout), processStreamFD(stderr)];
+
+    return spawnProcessPosixFork(name, argz, envz, stdin, stdout, stderr,
+        config, stdioFDs, workDirFD);
+}
+
+version (Posix)
+private int processStreamFD(ref File file)
+{
+    return core.stdc.stdio.fileno(file.getFP());
+}
+
+version (Posix)
+private void closeSpawnStreams(File stdin, File stdout, File stderr, Config config,
+    int[3] stdioFDs)
+{
+    if (!(config.flags & Config.Flags.retainStdin) && stdioFDs[0] > STDERR_FILENO
+        && stdioFDs[0] != processStreamFD(std.stdio.stdin))
+        stdin.close();
+    if (!(config.flags & Config.Flags.retainStdout) && stdioFDs[1] > STDERR_FILENO
+        && stdioFDs[1] != processStreamFD(std.stdio.stdout))
+        stdout.close();
+    if (!(config.flags & Config.Flags.retainStderr) && stdioFDs[2] > STDERR_FILENO
+        && stdioFDs[2] != processStreamFD(std.stdio.stderr))
+        stderr.close();
+}
+
+version (Posix)
+private Pid spawnProcessPosixFork(scope const(char)[] name, scope const(char)*[] argz,
+    scope const(char*)* envz, File stdin, File stdout, File stderr,
+    Config config, int[3] stdioFDs, int workDirFD)
+{
+    auto stdinFD = stdioFDs[0];
+    auto stdoutFD = stdioFDs[1];
+    auto stderrFD = stdioFDs[2];
 
     // We don't have direct access to the errors that may happen in a child process.
     // So we use this pipe to deliver them.
@@ -1332,16 +1362,7 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
                 throw ProcessException.newFromErrno("Could not read from pipe to get detached process id");
         }
 
-        // Parent process:  Close streams and return.
-        if (!(config.flags & Config.Flags.retainStdin ) && stdinFD  > STDERR_FILENO
-                                            && stdinFD  != getFD(std.stdio.stdin ))
-            stdin.close();
-        if (!(config.flags & Config.Flags.retainStdout) && stdoutFD > STDERR_FILENO
-                                            && stdoutFD != getFD(std.stdio.stdout))
-            stdout.close();
-        if (!(config.flags & Config.Flags.retainStderr) && stderrFD > STDERR_FILENO
-                                            && stderrFD != getFD(std.stdio.stderr))
-            stderr.close();
+        closeSpawnStreams(stdin, stdout, stderr, config, stdioFDs);
         return new Pid(id, owned);
     }
 }
