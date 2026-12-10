@@ -1813,6 +1813,13 @@ unittest
     assert(10u / BigInt(-5) == cast(uint) -2);
 }
 
+// https://github.com/dlang/phobos/issues/11171
+@safe unittest
+{
+    assert((BigInt(1) << 64) - ulong.max == BigInt(1));
+    assert(BigInt(-1) * (BigInt(1) << 64) + ulong.max == BigInt(-1));
+}
+
 @safe unittest // Minimum signed value bug tests.
 {
     assert(BigInt("-0x8000000000000000") == BigInt(long.min));
