@@ -199,7 +199,8 @@ class FileException : Exception
 
     /++
         Constructor which takes the error number ($(LUCKY GetLastError)
-        in Windows, $(D_PARAM errno) in POSIX).
+        in Windows, $(D_PARAM errno) in POSIX). Capture and pass the code
+        explicitly to preserve it across argument evaluation and allocation.
 
         Params:
             name  = Name of file for which the error occurred.
@@ -240,11 +241,13 @@ private T cenforce(T)(T condition, lazy scope const(char)[] name, string file = 
         return condition;
     version (Windows)
     {
-        throw new FileException(name, .GetLastError(), file, line);
+        const error = .GetLastError();
+        throw new FileException(name, error, file, line);
     }
     else version (Posix)
     {
-        throw new FileException(name, .errno, file, line);
+        const error = .errno;
+        throw new FileException(name, error, file, line);
     }
 }
 
@@ -255,6 +258,7 @@ private T cenforce(T)(T condition, scope const(char)[] name, scope const(FSChar)
 {
     if (condition)
         return condition;
+    const error = .GetLastError();
     if (!name)
     {
         import core.stdc.wchar_ : wcslen;
@@ -263,7 +267,7 @@ private T cenforce(T)(T condition, scope const(char)[] name, scope const(FSChar)
         auto len = namez ? wcslen(namez) : 0;
         name = to!string(namez[0 .. len]);
     }
-    throw new FileException(name, .GetLastError(), file, line);
+    throw new FileException(name, error, file, line);
 }
 
 version (Posix)
@@ -273,6 +277,7 @@ private T cenforce(T)(T condition, scope const(char)[] name, scope const(FSChar)
 {
     if (condition)
         return condition;
+    const error = .errno;
     if (!name)
     {
         import core.stdc.string : strlen;
@@ -280,7 +285,7 @@ private T cenforce(T)(T condition, scope const(char)[] name, scope const(FSChar)
         auto len = namez ? strlen(namez) : 0;
         name = namez[0 .. len].idup;
     }
-    throw new FileException(name, .errno, file, line);
+    throw new FileException(name, error, file, line);
 }
 
 // https://issues.dlang.org/show_bug.cgi?id=17102
@@ -1006,15 +1011,14 @@ private void renameImpl(scope const(char)[] f, scope const(char)[] t,
             import core.stdc.wchar_ : wcslen;
             import std.conv : to, text;
 
+            const error = GetLastError();
             if (!f)
                 f = fromz ? to!(typeof(f))(fromz[0 .. wcslen(fromz)]) : "(null)";
 
             if (!t)
                 t = toz ? to!(typeof(t))(toz[0 .. wcslen(toz)]) : "(null)";
 
-            enforce(false,
-                new FileException(
-                    text("Attempting to rename file ", f, " to ", t)));
+            throw new FileException(text("Attempting to rename file ", f, " to ", t), error);
         }
     }
     else version (Posix)
@@ -1141,9 +1145,7 @@ if (isSomeFiniteCharInputRange!R)
         static void getFA(scope const(char)[] name, scope const(FSChar)* namez,
                           out WIN32_FILE_ATTRIBUTE_DATA fad) @trusted
         {
-            import std.exception : enforce;
-            enforce(GetFileAttributesExW(namez, GET_FILEEX_INFO_LEVELS.GetFileExInfoStandard, &fad),
-                new FileException(name.idup));
+            cenforce(GetFileAttributesExW(namez, GET_FILEEX_INFO_LEVELS.GetFileExInfoStandard, &fad), name, namez);
         }
         getFA(name, namez, fad);
     }
@@ -1151,12 +1153,7 @@ if (isSomeFiniteCharInputRange!R)
     {
         static void getFA(scope const(FSChar)* namez, out WIN32_FILE_ATTRIBUTE_DATA fad) @trusted
         {
-            import core.stdc.wchar_ : wcslen;
-            import std.conv : to;
-            import std.exception : enforce;
-
-            enforce(GetFileAttributesExW(namez, GET_FILEEX_INFO_LEVELS.GetFileExInfoStandard, &fad),
-                new FileException(namez[0 .. wcslen(namez)].to!string));
+            cenforce(GetFileAttributesExW(namez, GET_FILEEX_INFO_LEVELS.GetFileExInfoStandard, &fad), null, namez);
         }
         getFA(namez, fad);
     }
@@ -3083,14 +3080,14 @@ if (isConvertibleToString!R)
 //   "false" if it already existed.
 private bool ensureDirExists()(scope const(char)[] pathname)
 {
-    import std.exception : enforce;
     const pathz = pathname.tempCString!FSChar();
 
     version (Windows)
     {
         if (() @trusted { return CreateDirectoryW(pathz, null); }())
             return true;
-        cenforce(GetLastError() == ERROR_ALREADY_EXISTS, pathname.idup);
+        const error = GetLastError();
+        const alreadyExists = error == ERROR_ALREADY_EXISTS;
     }
     else version (Posix)
     {
@@ -3098,9 +3095,11 @@ private bool ensureDirExists()(scope const(char)[] pathname)
 
         if (() @trusted { return core.sys.posix.sys.stat.mkdir(pathz, octal!777); }() == 0)
             return true;
-        cenforce(errno == EEXIST || errno == EISDIR, pathname);
+        const error = errno;
+        const alreadyExists = error == EEXIST || error == EISDIR;
     }
-    enforce(pathname.isDir, new FileException(pathname.idup));
+    if (!alreadyExists || !pathname.isDir)
+        throw new FileException(pathname, error);
     return false;
 }
 
@@ -4375,12 +4374,13 @@ private void copyImpl(scope const(char)[] f, scope const(char)[] t,
             Because OS copyfilew handles both source and destination paths,
             the GetLastError does not accurately locate whether the error is for the source or destination.
             +/
+            const error = GetLastError();
             if (!f)
                 f = to!(typeof(f))(fromz[0 .. wcslen(fromz)]);
             if (!t)
                 t = to!(typeof(t))(toz[0 .. wcslen(toz)]);
 
-            throw new FileException(format!"Copy from %s to %s"(f, t));
+            throw new FileException(format!"Copy from %s to %s"(f, t), error);
         }
     }
     else version (Posix)
