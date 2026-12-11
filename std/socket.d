@@ -197,7 +197,11 @@ string formatSocketError(int err) @trusted
     return formatSocketError(_lasterr());
 }
 
-/// Socket exception representing network errors reported by the operating system.
+/++
+    Socket exception representing network errors reported by the operating system.
+    Capture and pass the error code explicitly to preserve it across argument
+    evaluation and allocation.
++/
 class SocketOSException: SocketException
 {
     int errorCode;     /// Platform-specific error code.
@@ -2936,7 +2940,10 @@ public:
         _family = af;
         auto handle = cast(socket_t) socket(af, type, protocol);
         if (handle == socket_t.init)
-            throw new SocketOSException("Unable to create socket");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to create socket", error);
+        }
         setSock(handle);
     }
 
@@ -2956,7 +2963,10 @@ public:
         protoent* proto;
         proto = getprotobyname(protocolName.tempCString());
         if (!proto)
-            throw new SocketOSException("Unable to find the protocol");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to find the protocol", error);
+        }
         this(af, type, cast(ProtocolType) proto.p_proto);
     }
 
@@ -3050,7 +3060,8 @@ public:
         return;         // Success.
 
  err:
-        throw new SocketOSException("Unable to set socket blocking");
+        const error = _lasterr();
+        throw new SocketOSException("Unable to set socket blocking", error);
     }
 
 
@@ -3079,7 +3090,10 @@ public:
     void bind(Address addr) @trusted
     {
         if (_SOCKET_ERROR == .bind(sock, addr.name, addr.nameLen))
-            throw new SocketOSException("Unable to bind socket");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to bind socket", error);
+        }
     }
 
     /**
@@ -3123,7 +3137,10 @@ public:
     void listen(int backlog) @trusted
     {
         if (_SOCKET_ERROR == .listen(sock, backlog))
-            throw new SocketOSException("Unable to listen on socket");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to listen on socket", error);
+        }
     }
 
     /**
@@ -3150,7 +3167,10 @@ public:
     {
         auto newsock = cast(socket_t).accept(sock, null, null);
         if (socket_t.init == newsock)
-            throw new SocketAcceptException("Unable to accept socket connection");
+        {
+            const error = _lasterr();
+            throw new SocketAcceptException("Unable to accept socket connection", error);
+        }
 
         Socket newSocket;
         try
@@ -3184,7 +3204,10 @@ public:
         socklen_t nameLen = addr.nameLen;
         auto newsock = cast(socket_t).accept(sock, addr.name, &nameLen);
         if (socket_t.init == newsock)
-            throw new SocketAcceptException("Unable to accept socket connection");
+        {
+            const error = _lasterr();
+            throw new SocketAcceptException("Unable to accept socket connection", error);
+        }
 
         addr.setNameLen(nameLen);
         peerAddress = addr;
@@ -3249,7 +3272,10 @@ public:
     {
         char[256] result;         // Host names are limited to 255 chars.
         if (_SOCKET_ERROR == .gethostname(result.ptr, result.length))
-            throw new SocketOSException("Unable to obtain host name");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to obtain host name", error);
+        }
         return to!string(result.ptr);
     }
 
@@ -3259,7 +3285,10 @@ public:
         Address addr = createAddress();
         socklen_t nameLen = addr.nameLen;
         if (_SOCKET_ERROR == .getpeername(sock, addr.name, &nameLen))
-            throw new SocketOSException("Unable to obtain remote socket address");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to obtain remote socket address", error);
+        }
         addr.setNameLen(nameLen);
         assert(addr.addressFamily == _family);
         return addr;
@@ -3271,7 +3300,10 @@ public:
         Address addr = createAddress();
         socklen_t nameLen = addr.nameLen;
         if (_SOCKET_ERROR == .getsockname(sock, addr.name, &nameLen))
-            throw new SocketOSException("Unable to obtain local socket address");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to obtain local socket address", error);
+        }
         addr.setNameLen(nameLen);
         assert(addr.addressFamily == _family);
         return addr;
@@ -3472,7 +3504,10 @@ public:
     {
         socklen_t len = cast(socklen_t) result.length;
         if (_SOCKET_ERROR == .getsockopt(sock, cast(int) level, cast(int) option, result.ptr, &len))
-            throw new SocketOSException("Unable to get socket option");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to get socket option", error);
+        }
         return len;
     }
 
@@ -3520,7 +3555,10 @@ public:
     {
         if (_SOCKET_ERROR == .setsockopt(sock, cast(int) level,
                                         cast(int) option, value.ptr, cast(uint) value.length))
-            throw new SocketOSException("Unable to set socket option");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to set socket option", error);
+        }
     }
 
 
@@ -3639,11 +3677,14 @@ public:
             options.keepalivetime = time * 1000;
             options.keepaliveinterval = interval * 1000;
             uint cbBytesReturned;
-            enforce(WSAIoctl(sock, SIO_KEEPALIVE_VALS,
+            if (WSAIoctl(sock, SIO_KEEPALIVE_VALS,
                              &options, options.sizeof,
                              null, 0,
-                             &cbBytesReturned, null, null) == 0,
-                    new SocketOSException("Error setting keep-alive"));
+                             &cbBytesReturned, null, null) != 0)
+            {
+                const error = _lasterr();
+                throw new SocketOSException("Error setting keep-alive", error);
+            }
         }
         else
         static if (is(typeof(TCP_KEEPIDLE)) && is(typeof(TCP_KEEPINTVL)))
@@ -3784,7 +3825,10 @@ public:
         }
 
         if (_SOCKET_ERROR == result)
-            throw new SocketOSException("Socket select error");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Socket select error", error);
+        }
 
         return result;
     }
@@ -4078,7 +4122,10 @@ Socket[2] socketPair() @trusted
     {
         int[2] socks;
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, socks) == -1)
-            throw new SocketOSException("Unable to create socket pair");
+        {
+            const error = _lasterr();
+            throw new SocketOSException("Unable to create socket pair", error);
+        }
 
         Socket toSocket(size_t id)
         {
