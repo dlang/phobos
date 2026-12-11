@@ -3237,8 +3237,23 @@ public:
      */
     void close() scope @trusted nothrow @nogc
     {
-        _close(sock);
-        sock = socket_t.init;
+        if (sock != socket_t.init)
+        {
+            _close(sock);
+            sock = socket_t.init;
+        }
+    }
+
+    version (Posix) @system unittest
+    {
+        auto s = new Socket(AddressFamily.INET, SocketType.STREAM);
+        s.close();
+
+        const previous = errno;
+        scope (exit) errno = previous;
+        errno = ENOENT;
+        destroy(s);
+        assert(errno == ENOENT);
     }
 
 
