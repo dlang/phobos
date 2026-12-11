@@ -1472,9 +1472,10 @@ private Pid spawnProcessWin(scope const(char)[] commandLine,
                                           HANDLE_FLAG_INHERIT,
                                           HANDLE_FLAG_INHERIT))
                 {
+                    const error = GetLastError();
                     throw new StdioException(
                         "Failed to make "~which~" stream inheritable by child process ("
-                        ~generateSysErrorMsg() ~ ')',
+                        ~generateSysErrorMsg(error) ~ ')',
                         0);
                 }
             }
@@ -1500,7 +1501,10 @@ private Pid spawnProcessWin(scope const(char)[] commandLine,
     if (!CreateProcessW(null, commandLine.tempCStringW().buffPtr,
                         null, null, true, dwCreationFlags,
                         envz, workDir.length ? pworkDir : null, &startinfo, &pi))
-        throw ProcessException.newFromLastError("Failed to spawn process \"" ~ cast(string) program ~ '"');
+    {
+        const error = GetLastError();
+        throw ProcessException.newFromLastError(error, "Failed to spawn process \"" ~ cast(string) program ~ '"');
+    }
 
     // figure out if we should close any of the streams
     if (!(config.flags & Config.Flags.retainStdin ) && stdinFD  > STDERR_FILENO
@@ -2953,15 +2957,15 @@ Pipe pipe() @trusted //TODO: @safe
     import core.sys.posix.stdio : fdopen;
     int[2] fds;
     if (core.sys.posix.unistd.pipe(fds) != 0)
-        throw new StdioException("Unable to create pipe");
+        StdioException("Unable to create pipe");
     Pipe p;
     auto readFP = fdopen(fds[0], "r");
     if (readFP == null)
-        throw new StdioException("Cannot open read end of pipe");
+        StdioException("Cannot open read end of pipe");
     p._read = File(readFP, null);
     auto writeFP = fdopen(fds[1], "w");
     if (writeFP == null)
-        throw new StdioException("Cannot open write end of pipe");
+        StdioException("Cannot open write end of pipe");
     p._write = File(writeFP, null);
     return p;
 }
@@ -2973,8 +2977,9 @@ Pipe pipe() @trusted //TODO: @safe
     HANDLE writeHandle;
     if (!CreatePipe(&readHandle, &writeHandle, null, 0))
     {
+        const error = GetLastError();
         throw new StdioException(
-            "Error creating pipe (" ~ generateSysErrorMsg() ~ ')',
+            "Error creating pipe (" ~ generateSysErrorMsg(error) ~ ')',
             0);
     }
 
@@ -3652,7 +3657,8 @@ class ProcessException : Exception
                                          size_t line = __LINE__)
     {
         import core.stdc.errno : errno;
-        return newFromErrno(errno, customMsg, file, line);
+        const error = errno;
+        return newFromErrno(error, customMsg, file, line);
     }
 
     // ditto, but error number is provided by caller
@@ -3674,7 +3680,16 @@ class ProcessException : Exception
                                              string file = __FILE__,
                                              size_t line = __LINE__)
     {
-        auto lastMsg = generateSysErrorMsg();
+        const error = GetLastError();
+        return newFromLastError(error, customMsg, file, line);
+    }
+
+    version (Windows)
+    private static ProcessException newFromLastError(DWORD error, string customMsg,
+                                                      string file = __FILE__,
+                                                      size_t line = __LINE__)
+    {
+        auto lastMsg = generateSysErrorMsg(error);
         auto msg = customMsg.empty ? lastMsg
                                    : customMsg ~ " (" ~ lastMsg ~ ')';
         return new ProcessException(msg, file, line);
