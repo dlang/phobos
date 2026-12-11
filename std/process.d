@@ -1260,6 +1260,7 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
     {
         closePipeWriteEnds();
 
+        import core.sys.posix.sys.wait : waitpid;
         import std.internal.retry : retryOnEINTR;
 
         auto status = InternalError.noerror;
@@ -1271,7 +1272,6 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
         if (config.flags & Config.Flags.detached)
         {
             // Forked child exits right after creating second fork. So it should be safe to wait here.
-            import core.sys.posix.sys.wait : waitpid;
             int waitResult;
             retryOnEINTR(() => waitpid(id, &waitResult, 0));
         }
@@ -1284,6 +1284,13 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
         {
             int error;
             readExecResult = retryOnEINTR(() => read(forkPipe[0], &error, error.sizeof));
+            if (!(config.flags & Config.Flags.detached))
+            {
+                // The child exits after writing the error to the pipe.
+                int waitResult;
+                retryOnEINTR(() => waitpid(id, &waitResult, 0));
+            }
+
             string errorMsg;
             final switch (status)
             {
@@ -1337,6 +1344,38 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
             stderr.close();
         return new Pid(id, owned);
     }
+}
+
+version (Posix)
+@system unittest
+{
+    import core.stdc.errno : ECHILD;
+    import core.sys.posix.sys.wait : waitpid, WNOHANG;
+    import core.sys.posix.unistd : getpid, pipe, read, write;
+    import std.exception : assertThrown;
+    import std.internal.retry : retryOnEINTR;
+
+    // Identify this child without waiting for any other children.
+    int[2] pidPipe;
+    assert(pipe(pidPipe) == 0);
+    scope(exit) close(pidPipe[0]);
+
+    auto config = Config.inheritFDs;
+    config.preExecDelegate = () @trusted nothrow @nogc
+    {
+        const pid = getpid();
+        return write(pidPipe[1], &pid, pid.sizeof) == pid.sizeof;
+    };
+    {
+        scope(exit) close(pidPipe[1]);
+        assertThrown!ProcessException(spawnProcess([uniqueTempPath()], config: config));
+    }
+
+    pid_t pid;
+    assert(retryOnEINTR(() => read(pidPipe[0], &pid, pid.sizeof)) == pid.sizeof);
+    assert(pid > 0);
+    int waitStatus;
+    assert(retryOnEINTR(() => waitpid(pid, &waitStatus, WNOHANG)) == -1 && .errno == ECHILD);
 }
 
 version (Posix)
