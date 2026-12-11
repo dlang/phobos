@@ -2967,6 +2967,12 @@ string relativePath(CaseSensitive cs = CaseSensitive.osDefault)
     else static assert(0);
 }
 
+version (Posix)
+@safe unittest
+{
+    assert(relativePath("/foo/\xFF/bar", "/foo/baz") == "../\xFF/bar");
+}
+
 /** Transforms `path` into a path relative to `base`.
 
     The returned path is relative to `base`, which is usually
@@ -3024,11 +3030,13 @@ if ((isNarrowString!R1 ||
     pathPS.popFront();
 
     import std.algorithm.comparison : mismatch;
-    import std.algorithm.iteration : joiner;
+    import std.algorithm.iteration : joiner, map;
     import std.array : array;
     import std.range.primitives : walkLength;
     import std.range : repeat, chain, choose;
-    import std.utf : byCodeUnit, byChar;
+    import std.utf : byCodeUnit, byUTF;
+
+    alias CR = Unqual!(ElementEncodingType!R1);
 
     // Remove matching prefix from basePS and pathPS
     auto tup = mismatch!((a, b) => filenameCmp!cs(a, b) == 0)(basePS, pathPS);
@@ -3043,16 +3051,16 @@ if ((isNarrowString!R1 ||
 
     // Append as many "../" as necessary to reach common base from path
     auto r1 = ".."
-        .byChar
+        .byUTF!CR
         .repeat(basePS.walkLength())
-        .joiner(dirSeparator.byChar);
+        .joiner(dirSeparator.byUTF!CR);
 
     auto r2 = pathPS
-        .joiner(dirSeparator.byChar)
-        .byChar;
+        .map!(a => a.byUTF!CR)
+        .joiner(dirSeparator.byUTF!CR);
 
     // Return (r1 ~ sep ~ r2)
-    return choose(choosePath, path.byCodeUnit, chain(r1, sep.byChar, r2));
+    return choose(choosePath, path.byCodeUnit, chain(r1, sep.byUTF!CR, r2));
 }
 
 ///
@@ -3080,6 +3088,37 @@ if ((isNarrowString!R1 ||
     }
     else
         static assert(0);
+}
+
+@safe unittest
+{
+    import std.array : array;
+    import std.conv : to;
+
+    version (Windows)
+        enum drive = "c:";
+    else
+        enum drive = "";
+
+    enum path = drive ~ "/foo/bär";
+    enum base = drive ~ "/foo/baz";
+    enum expected = ".." ~ dirSeparator ~ "bär";
+
+    auto wide = asRelativePath(path.to!wstring, base.to!wstring);
+    static assert(is(Unqual!(ElementType!(typeof(wide))) == wchar));
+    assert(wide.array == expected.to!wstring, "wstring path with wstring base");
+
+    auto doubleWide = asRelativePath(path.to!dstring, base.to!dstring);
+    static assert(is(Unqual!(ElementType!(typeof(doubleWide))) == dchar));
+    assert(doubleWide.array == expected.to!dstring, "dstring path with dstring base");
+
+    auto widePath = asRelativePath(path.to!wstring, base);
+    static assert(is(Unqual!(ElementType!(typeof(widePath))) == wchar));
+    assert(widePath.array == expected.to!wstring, "wstring path with string base");
+
+    auto narrowPath = asRelativePath(path, base.to!wstring);
+    static assert(is(Unqual!(ElementType!(typeof(narrowPath))) == char));
+    assert(narrowPath.array == expected, "string path with wstring base");
 }
 
 @safe unittest
