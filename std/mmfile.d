@@ -333,10 +333,10 @@ class MmFile
                 stat_t statbuf;
                 if (fstat(fd, &statbuf))
                 {
-                    //printf("\tfstat error, errno = %d\n", errno);
+                    const error = errno;
                     .close(fd);
                     fd = -1;
-                    errnoEnforce(false, "Could not stat file "~filename);
+                    throw new ErrnoException("Could not stat file "~filename, error, __FILE__, __LINE__);
                 }
 
                 if (prot & PROT_WRITE && size > statbuf.st_size)
@@ -360,12 +360,13 @@ class MmFile
             p = mmap(address, initial_map, prot, flags, fd, 0);
             if (p == MAP_FAILED)
             {
+                const error = errno;
                 if (fd != -1)
                 {
                     .close(fd);
                     fd = -1;
                 }
-                errnoEnforce(false, "Could not map file "~filename);
+                throw new ErrnoException("Could not map file "~filename, error, __FILE__, __LINE__);
             }
 
             data = p[0 .. initial_map];
