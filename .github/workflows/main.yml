@@ -21,13 +21,15 @@ jobs:
           - job_name: Ubuntu 22.04 x86
             os: ubuntu-22.04
             model: 32
+            # 2.114.0 miscompiles dmd with -m32 -O: https://github.com/dlang/dmd/issues/24268
+            host_dmd: dmd-2.113.1
           - job_name: Alpine 3.21 x64
             os: ubuntu-latest
             container_image: alpine:3.21
             host_dmd: ldmd2
           # macOS
           - job_name: macOS x64
-            os: macos-14
+            os: macos-15-intel
             timeout-minutes: 60
           # Windows
           - job_name: Windows x64
