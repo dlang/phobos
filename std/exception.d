@@ -622,13 +622,50 @@ private noreturn bailOut(E : Throwable = Exception)(string file, size_t line, sc
     Params:
         value = The value to test.
         msg = The message to include in the `ErrnoException` if it is thrown.
+        file = The source file of the call.
+        line = The source line of the call.
 
     Returns: `value`, if `cast(bool) value` is true. Otherwise,
-    $(D new ErrnoException(msg)) is thrown.  It is assumed that the last
-    operation set `errno` to an error code corresponding with the failed
-    condition.
+    an `ErrnoException` is thrown with the value of `errno` captured before
+    evaluating the message. The last operation is assumed to have set
+    `errno` to an error code corresponding with the failed condition.
  +/
-alias errnoEnforce = enforce!ErrnoException;
+T errnoEnforce(T)(T value, lazy const(char)[] msg = null,
+    string file = __FILE__, size_t line = __LINE__)
+if (is(typeof({ if (!value) {} })))
+{
+    import core.stdc.errno : errno;
+
+    if (!value)
+    {
+        const error = errno;
+        auto message = msg();
+        throw new ErrnoException(message ? message.idup : "Enforcement failed",
+            error, file, line);
+    }
+    return value;
+}
+
+///
+@safe unittest
+{
+    import core.stdc.errno : EAGAIN, EBADF, errno;
+
+    const previous = errno;
+    scope (exit) errno = previous;
+
+    string message()
+    {
+        errno = EBADF;
+        return "failed operation";
+    }
+
+    errno = EAGAIN;
+    assert(errnoEnforce(true, message()));
+    assert(errno == EAGAIN);
+    auto failure = collectException!ErrnoException(errnoEnforce(false, message()));
+    assert(failure !is null && failure.errno == EAGAIN);
+}
 
 ///
 version (WASI) {} // thisExePath is not available on WASI
@@ -1636,7 +1673,12 @@ class ErrnoException : Exception
     /// Localized error message generated through $(REF strerror_r, core,stdc,string) or $(REF strerror, core,stdc,string).
     final @property string errnoMsg() nothrow pure scope @nogc @safe { return _errnoMsg; }
     private string _errnoMsg;
-    /// Constructor which takes an error message. The current global $(REF errno, core,stdc,errno) value is used as error code.
+    /++
+        Constructor which takes an error message and reads
+        $(REF errno, core,stdc,errno) when the constructor runs.
+        Capture `errno` before allocating the exception and pass it explicitly
+        to preserve the error from a failed operation.
+    +/
     this(string msg, string file = null, size_t line = 0) @safe
     {
         import core.stdc.errno : errno;
