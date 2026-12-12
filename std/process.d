@@ -89,6 +89,17 @@ $(LREF environment), $(LREF thisProcessID) and $(LREF thisThreadID).
 */
 module std.process;
 
+/*
+LinuxGlibcSpawn enables the posix_spawn fast path of spawnProcess (see the
+overview above the LinuxGlibcSpawn block further down).
+
+The fast path is only implemented for Linux with glibc, which provides the
+file actions it requires (posix_spawn_file_actions_addfchdir_np and
+posix_spawn_file_actions_addclosefrom_np). All other platforms, including
+Linux with musl, use fork.
+*/
+version (linux) version (CRuntime_Glibc) version = LinuxGlibcSpawn;
+
 import core.thread : ThreadID;
 
 version (Posix)
@@ -766,6 +777,11 @@ it will not be aware of any buffered data.  In cases where this matters
 child process), it may be a good idea to use unbuffered streams, or at
 least ensure all relevant buffers are flushed.
 
+On Linux with glibc 2.34 or later, eligible calls use `posix_spawn`.
+Calls with `preExecFunction`, `preExecDelegate`, or `Config.detached` use
+`fork`, as do calls on other POSIX platforms. `pthread_atfork` handlers
+are skipped when `posix_spawn` is used.
+
 Params:
 args    = An array which contains the program name as the zeroth element
           and any command-line arguments in the following elements.
@@ -870,6 +886,23 @@ version (Posix) private enum InternalError : ubyte
     closefds_dup2,
 }
 
+/**
+Selects how spawnProcessPosix starts the child.
+
+The `fork` and `posixSpawn` members exist for the unit tests, which use them
+to compare the two implementations.
+*/
+private enum SpawnMethod
+{
+    /// Use posix_spawn when canSpawnPosix allows it, otherwise fork.
+    automatic,
+    /// Always use the fork implementation.
+    fork,
+    /// Always use posix_spawn. Asserts that the call is eligible, so a test
+    /// cannot silently end up on the fork path without exercising posix_spawn.
+    posixSpawn,
+}
+
 /*
 Implementation of spawnProcess() for POSIX.
 
@@ -883,7 +916,8 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
                               File stderr,
                               scope const string[string] env,
                               Config config,
-                              scope const(char)[] workDir)
+                              scope const(char)[] workDir,
+                              SpawnMethod method = SpawnMethod.automatic)
     @trusted // TODO: Should be @safe
 {
     import core.exception : RangeError;
@@ -930,9 +964,25 @@ private Pid spawnProcessPosix(scope const(char[])[] args,
     }
 
     // Get the file descriptors of the streams.
-    // These could potentially be invalid, but that is OK.  If so, later calls
+    // These could potentially be invalid, but that is OK for fork/exec. Later calls
     // to dup2() and close() will just silently fail without causing any harm.
+    // canSpawnPosix rejects such descriptors, so they are always handled by fork/exec.
     int[3] stdioFDs = [processStreamFD(stdin), processStreamFD(stdout), processStreamFD(stderr)];
+
+    version (LinuxGlibcSpawn)
+    {
+        // Use posix_spawn when canSpawnPosix says that every option requested
+        // by the caller can be expressed as file actions. The fork path
+        // implements every option and handles everything else.
+        if (method != SpawnMethod.fork)
+        {
+            const eligible = canSpawnPosix(config, stdioFDs, workDirFD);
+            assert(method != SpawnMethod.posixSpawn || eligible);
+            if (eligible)
+                return spawnProcessPosixSpawn(name, argz, envz, stdin, stdout, stderr,
+                    config, stdioFDs, workDirFD);
+        }
+    }
 
     return spawnProcessPosixFork(name, argz, envz, stdin, stdout, stderr,
         config, stdioFDs, workDirFD);
@@ -1401,6 +1451,850 @@ private Pid spawnProcessPosixFork(scope const(char)[] name, scope const(char)*[]
 
         closeSpawnStreams(stdin, stdout, stderr, config, stdioFDs);
         return new Pid(id, owned);
+    }
+}
+
+/*
+Process creation with posix_spawn (Linux with glibc only)
+=========================================================
+
+glibc's posix_spawn runs clone(CLONE_VM | CLONE_VFORK) on a separate stack:
+the child shares the parent's address space and only glibc code runs in it
+(the requested file actions, then execve), never any D code. The parent is
+suspended until the child has called exec or exited, so exec errors are
+returned from posix_spawn synchronously.
+
+Flow of spawnProcessPosix when the fast path may apply:
+ 1. Eligibility (canSpawnPosix): decide whether the requested setup can be
+    expressed with posix_spawn and behaves exactly like the fork path. This
+    includes checking that the glibc in use provides the file actions that
+    are looked up at runtime (see glibcFunction). If not, the fork path
+    (spawnProcessPosixFork) is used.
+ 2. Build the file actions (spawnProcessPosixSpawn): fchdir to the working
+    directory, then the stdio dup2s, then close the other descriptors.
+ 3. Call posix_spawn.
+
+glibc versions the code relies on:
+ - 2.24: posix_spawn uses CLONE_VM|CLONE_VFORK and reports exec errors
+   synchronously.
+ - 2.26: POSIX_SPAWN_SETSID (used for Config.newSession).
+ - 2.29: posix_spawn_file_actions_addfchdir_np, and a dup2 of a descriptor
+   onto itself clears FD_CLOEXEC (Austin Group issue 411).
+ - 2.34: posix_spawn_file_actions_addclosefrom_np.
+So the fast path needs glibc >= 2.34; older glibc always uses fork.
+*/
+version (LinuxGlibcSpawn)
+{
+    private import core.sys.linux.spawn : posix_spawn_file_actions_addclosefrom_np,
+        posix_spawn_file_actions_addfchdir_np;
+    private import core.sys.posix.spawn : posix_spawn_file_actions_t;
+
+    /*
+    Returns true if the call can be performed by posix_spawn with the same
+    observable behaviour as the fork path. Each check below names the
+    fork-path behaviour that could otherwise not be reproduced.
+
+    Parameters:
+        config     = the spawn configuration
+        stdioFDs   = file descriptors of the stdin/stdout/stderr streams
+        workDirFD  = the opened working directory, or -1 if none was requested
+    */
+    private bool canSpawnPosix(Config config, int[3] stdioFDs, int workDirFD)
+    {
+        import core.sys.posix.fcntl : fcntl, F_GETFD, AT_EACCESS;
+        import core.sys.posix.sys.resource : getrlimit, rlimit, RLIMIT_NOFILE;
+        import core.sys.posix.unistd : faccessat, X_OK;
+
+        // The file actions are newer than the oldest supported glibc and are
+        // therefore looked up at runtime.
+        if (!glibcFunction!posix_spawn_file_actions_addclosefrom_np
+            || !glibcFunction!posix_spawn_file_actions_addfchdir_np)
+            return false;
+
+        // Pre-exec hooks are arbitrary D code that must run in the child
+        // between fork and exec. posix_spawn runs no user code in the child.
+        if (config.preExecFunction || config.preExecDelegate)
+            return false;
+
+        // The flags that this implementation reproduces. A flag that is
+        // added to Config.Flags falls back to fork until it is handled here.
+        //  - newEnv, inheritFDs: handled while building the environment and
+        //    the file actions.
+        //  - retainStdin/Stdout/Stderr: applied by closeSpawnStreams, which
+        //    is shared with the fork path.
+        //  - suppressConsole: only affects Windows.
+        //  - stderrPassThrough: consumed by execute and pipeProcess, which
+        //    choose the stream to pass to spawnProcessPosix.
+        // detached is not included: it forks twice (the intermediate child
+        // exits and the grandchild is reparented), which posix_spawn cannot
+        // express.
+        enum supportedFlags = Config.Flags.newEnv
+            | Config.Flags.retainStdin | Config.Flags.retainStdout | Config.Flags.retainStderr
+            | Config.Flags.suppressConsole | Config.Flags.inheritFDs
+            | Config.Flags.stderrPassThrough;
+        if (config.flags & ~supportedFlags)
+            return false;
+
+        // glibc's adddup2 action rejects descriptors >= the soft
+        // RLIMIT_NOFILE with EBADF, even for descriptors that were already
+        // open before the limit was lowered. The fork path does not care, so
+        // such calls are left to it.
+        rlimit limit;
+        if (getrlimit(RLIMIT_NOFILE, &limit) == -1)
+            return false;
+
+        // The fork path's dup sequence assumes that descriptors 0-2 are open:
+        // if stderr's source is fd 1 it dup()s it and relies on the copy not
+        // landing on a standard descriptor, and the dup2 targets are assumed
+        // to replace open descriptors. A parent that has closed one of 0-2
+        // is an unusual case, so it is left entirely to the fork path
+        // instead of working out what the file actions would have to do.
+        foreach (fd; 0 .. 3)
+            if (fd >= limit.rlim_cur || fcntl(fd, F_GETFD) == -1)
+                return false;
+        foreach (fd; stdioFDs)
+            // An invalid stream descriptor (e.g. an already closed File) is
+            // silently ignored by the fork path's dup2, which merely fails
+            // and leaves the child's standard stream untouched; posix_spawn
+            // would fail the whole call with EBADF.
+            // A stream descriptor equal to workDirFD means that opening the
+            // working directory reused a descriptor number that was closed
+            // earlier. The two uses of that number cannot be told apart in
+            // the file actions.
+            if (fd == workDirFD || fd >= limit.rlim_cur || fcntl(fd, F_GETFD) == -1)
+                return false;
+
+        // workDirFD must be above stderr so that the dup2 targets 0-2 cannot
+        // overwrite it and closing it after fchdir (see spawnProcessPosixSpawn)
+        // cannot close a standard stream.
+        //
+        // posix_spawn only reports an errno for the whole operation and
+        // does not tell which stage (chdir or exec) failed. The fork path
+        // reports a failing fchdir as "Failed to set working directory", so
+        // to keep that diagnostic a directory that is not searchable by the
+        // effective user is sent to the fork path. There remains a window
+        // between this check and the child's fchdir (the permissions can
+        // change concurrently); then posix_spawn fails with the generic
+        // exec-stage message instead. Error messages are not part of the API.
+        return workDirFD == -1
+            || (workDirFD > STDERR_FILENO && faccessat(workDirFD, ".", X_OK, AT_EACCESS) == 0);
+    }
+
+    /*
+    Simulates the fork path's stdio assignment and returns, for each standard
+    descriptor (index 0 = stdin, 1 = stdout, 2 = stderr), the descriptor
+    whose *original* open file it must refer to in the child.
+
+    The fork path performs, in order:
+        if (stderrFD == 1) stderrFD = dup(stderrFD);
+        dup2(stdinFD, 0);  dup2(stdoutFD, 1);  dup2(stderrFD, 2);
+    so later dup2s see the effect of earlier ones: if stdout is redirected to
+    a file, a later source of "fd 1" means that file. Earlier assignments that
+    overwrite a source are visible, with the one exception of stderr == 1
+    which is saved by the dup() before anything is overwritten.
+
+    posix_spawn applies its file actions in order, too, so the actions
+    could simply be dup2(fds[i], i). The sources must however be expressed in
+    terms of the original descriptors, because the actions are what changes
+    them. This function does the bookkeeping: `sources[i]` is what dup2(fds[i], i)
+    actually copies after the earlier dup2s of the fork path have been applied.
+
+    Worked example, stdout and stderr swapped (fds = [0, 2, 1]):
+      - sources starts as the identity [0, 1, 2].
+      - stdin: fds[0] == 0, so sources[0] = 0.
+      - stdout: fds[1] == 2 (< 3), so it reads descriptor 2, which has not
+        been touched yet: sources[1] = sources[2] = 2.
+      - stderr: fds[2] == 1 and the fork path dup()ed it before stdout was
+        overwritten, so it still means the original descriptor 1:
+        sources[2] = 1.
+    Result [0, 2, 1]: child fd 1 is the parent's fd 2 and child fd 2 is the
+    parent's fd 1. A source above 2 is never modified by the dup2s and is used
+    as it is.
+    */
+    private int[3] spawnStdioSources(int[3] fds) pure nothrow @safe @nogc
+    {
+        int[3] sources = [0, 1, 2];
+        sources[0] = fds[0] < 3 ? sources[fds[0]] : fds[0];
+        sources[1] = fds[1] < 3 ? sources[fds[1]] : fds[1];
+        // The fork path saves stderr's source before touching stdout if it is fd 1.
+        sources[2] = fds[2] == 1 || fds[2] >= 3 ? fds[2] : sources[fds[2]];
+        return sources;
+    }
+
+    /*
+    Starts the child with posix_spawn. Only called when canSpawnPosix is true
+    and the glibc file actions exist. Behaviour matches spawnProcessPosixFork,
+    except that pthread_atfork handlers are not run, and failures of every
+    stage are reported with the exec-stage message (see check below).
+    */
+    private Pid spawnProcessPosixSpawn(scope const(char)[] name, scope const(char)*[] argz,
+        scope const(char*)* envz, File stdin, File stdout, File stderr, Config config,
+        int[3] stdioFDs, int workDirFD)
+    {
+        import core.sys.posix.fcntl : fcntl, F_DUPFD_CLOEXEC;
+        import core.sys.posix.spawn : posix_spawn, posix_spawn_file_actions_init,
+            posix_spawn_file_actions_destroy, posix_spawn_file_actions_adddup2,
+            posix_spawn_file_actions_addclose;
+
+        auto addClosefrom = glibcFunction!posix_spawn_file_actions_addclosefrom_np;
+        auto addFchdir = glibcFunction!posix_spawn_file_actions_addfchdir_np;
+
+        // posix_spawn and the file-action functions return an errno value
+        // (zero on success) rather than setting errno. posix_spawn reports a
+        // failure of any stage (chdir, dup2, close, exec) with just an errno,
+        // so every failure is reported with the exec-stage message even if
+        // the error occurred earlier.
+        void check(int error)
+        {
+            if (error)
+                throw ProcessException.newFromErrno(error, "Failed to execute '" ~ cast(string) name ~ "'");
+        }
+
+        posix_spawn_file_actions_t fa;
+        check(posix_spawn_file_actions_init(&fa));
+        scope(exit) posix_spawn_file_actions_destroy(&fa);
+
+        // Temporary copies of the standard descriptors (see below). They are
+        // only needed by the child's file actions, and are closed in the
+        // parent when this function returns: posix_spawn has finished using
+        // them by then (the parent is suspended until the child has exec'd).
+        int[3] temps = [-1, -1, -1];
+        scope(exit) foreach (fd; temps)
+            if (fd != -1)
+                close(fd);
+
+        if (workDirFD != -1)
+        {
+            check(addFchdir(&fa, workDirFD));
+            // Mirrors the fork child, which does close(workDirFD) right after
+            // fchdir. The descriptor was opened without O_CLOEXEC, so without
+            // this it would leak into the new program when Config.inheritFDs
+            // is set (the closefrom(3) used otherwise would cover it).
+            // canSpawnPosix guarantees workDirFD > 2 and that it differs from
+            // every stream descriptor, so closing it before the dup2 actions
+            // below cannot affect them.
+            check(posix_spawn_file_actions_addclose(&fa, workDirFD));
+        }
+
+        // Reproduce the fork path's dup2 sequence. The sources come from
+        // spawnStdioSources and are expressed in terms of the parent's
+        // original descriptors.
+        foreach (target, source; spawnStdioSources(stdioFDs))
+        {
+            // A source in 0 .. 2 other than the target itself is one of the
+            // descriptors that another dup2 action may overwrite. Executed in
+            // order, an earlier action could replace the source before a later
+            // action reads it, and cycles such as a stdout/stderr swap have no
+            // valid order at all. So each such source is first duplicated to a
+            // temporary descriptor >= 3 in the parent (F_DUPFD_CLOEXEC, so
+            // the temporary does not leak into the new program) and the
+            // action copies from that. Sources above 2 are never overwritten
+            // and are used directly.
+            if (source < 3 && source != target)
+            {
+                source = fcntl(source, F_DUPFD_CLOEXEC, 3);
+                if (source == -1)
+                    // Report descriptor exhaustion (EMFILE) as an exec-stage error.
+                    check(.errno);
+                temps[target] = source;
+            }
+            // Also emitted when source == target. Such a dup2 is a no-op for
+            // the descriptor but clears FD_CLOEXEC on it (glibc >= 2.29,
+            // Austin Group issue 411), matching the fork path's
+            // setCLOEXEC(fd, false) on each standard descriptor, so
+            // a standard stream that the parent marked close-on-exec is
+            // still inherited.
+            check(posix_spawn_file_actions_adddup2(&fa, source, cast(int) target));
+        }
+
+        if (config.flags & Config.Flags.inheritFDs)
+        {
+            // With inheritFDs all other descriptors are inherited, so there
+            // is no closefrom. The fork path nevertheless closes the stream
+            // descriptors above stderr once they have been dup2ed onto 0-2
+            // (they are redundant copies), so do the same here.
+            foreach (fd; stdioFDs)
+                if (fd > STDERR_FILENO)
+                    check(posix_spawn_file_actions_addclose(&fa, fd));
+        }
+        else
+            // Close every descriptor above stderr in the child, like the fork
+            // path's closefrom(3). This covers the stream descriptors and the
+            // workDir descriptor (the latter is also closed explicitly above).
+            check(addClosefrom(&fa, 3));
+
+        // No signal-related attributes are requested. With default attributes
+        // posix_spawn resets signals that have a handler installed to
+        // SIG_DFL in the child (as exec would), keeps signals that are
+        // ignored as SIG_IGN, and gives the child the caller's signal mask.
+        // That is exactly what the fork path followed by exec produces, so
+        // POSIX_SPAWN_SETSIGMASK and POSIX_SPAWN_SETSIGDEF are unnecessary.
+        //
+        // If posix_spawn fails, glibc has already reaped the child (it
+        // waits for it itself), so no zombie is left and there is no pid to
+        // clean up. Because the child runs with the parent suspended, an exec
+        // failure (ENOENT, EACCES, ...) is also returned from this call
+        // synchronously; no error pipe is needed.
+        pid_t id;
+        check(posix_spawn(&id, argz[0], &fa, null, argz.ptr, envz is null ? getEnvironPtr : envz));
+        closeSpawnStreams(stdin, stdout, stderr, config, stdioFDs);
+        return new Pid(id, true);
+    }
+
+
+    // Test helper: runs `test(method)` with SpawnMethod.fork and, when the fast
+    // path is available, with SpawnMethod.posixSpawn (which asserts that the
+    // call is eligible), and checks that both give the same result. Tests
+    // pass `method` to spawnProcessPosix or pipeProcessImpl and return an
+    // observable result (child output, files written, ...).
+    version (unittest)
+    private void checkSpawnMethods(Test)(scope Test test)
+    {
+        import std.exception : enforce;
+
+        // Runs `test` with both spawn methods and requires equal results.
+        // The fork result is the reference. If the fast path is unavailable
+        // (older glibc or static binary), only the fork path is exercised.
+        auto expected = test(SpawnMethod.fork);
+        if (canSpawnPosix(Config.none, [0, 1, 2], -1))
+            enforce(test(SpawnMethod.posixSpawn) == expected, "POSIX spawn and fork results differ");
+    }
+
+    // spawnStdioSources against hand-computed results for every stdout/stderr/stdin
+    // permutation of the standard descriptors and for sources above stderr.
+    @safe unittest
+    {
+        assert(spawnStdioSources([0, 1, 2]) == [0, 1, 2]);
+        assert(spawnStdioSources([0, 2, 1]) == [0, 2, 1]);
+        assert(spawnStdioSources([1, 0, 2]) == [1, 1, 2]);
+        assert(spawnStdioSources([1, 2, 0]) == [1, 2, 1]);
+        assert(spawnStdioSources([2, 0, 1]) == [2, 2, 1]);
+        assert(spawnStdioSources([2, 1, 0]) == [2, 1, 2]);
+        assert(spawnStdioSources([7, 0, 0]) == [7, 7, 7]);
+        assert(spawnStdioSources([5, 5, 5]) == [5, 5, 5]);
+    }
+
+    // Verifies path selection. A pthread_atfork prepare handler counts forks:
+    // it runs for fork() but not for posix_spawn, so the counter increases only
+    // when the fork path was taken. Eligible calls must leave it unchanged (or,
+    // if glibc lacks the file actions, increase it like every call), and each
+    // ineligibility criterion of canSpawnPosix (hooks, detached, unsearchable
+    // working directory, descriptor above RLIMIT_NOFILE, closed stream
+    // descriptor) must increase it, i.e. fall back to fork.
+    @system unittest
+    {
+        import core.atomic : atomicLoad, atomicOp;
+        import core.sys.posix.fcntl : fcntl, open, F_DUPFD, O_RDONLY;
+        import core.sys.posix.pthread : pthread_atfork;
+        import core.sys.posix.sys.resource : getrlimit, rlimit, RLIMIT_NOFILE, setrlimit;
+        import core.sys.posix.sys.stat : chmod;
+        import std.algorithm.comparison : max;
+        import std.algorithm.searching : startsWith;
+        import std.exception : collectExceptionMsg;
+        import std.file : mkdir, readText, remove, rmdir;
+        import std.string : toStringz;
+
+        static shared uint prepares;
+        extern(C) static void prepare() nothrow @nogc
+        {
+            atomicOp!"+="(prepares, 1u);
+        }
+
+        assert(pthread_atfork(&prepare, null, null) == 0);
+        auto count = atomicLoad(prepares);
+        const increment = canSpawnPosix(Config.none, [0, 1, 2], -1) ? 0u : 1u;
+
+        assert(spawnProcess(["true"]).wait() == 0);
+        count += increment;
+        assert(atomicLoad(prepares) == count);
+        assert(execute(["true"]).status == 0);
+        count += increment;
+        assert(atomicLoad(prepares) == count);
+        assert(pipeProcess(["true"], Redirect.all).pid.wait() == 0);
+        count += increment;
+        assert(atomicLoad(prepares) == count);
+
+        auto dir = uniqueTempPath();
+        mkdir(dir);
+        scope(exit) rmdir(dir);
+        {
+            auto dirFD = open(dir.toStringz, O_RDONLY);
+            assert(dirFD > STDERR_FILENO);
+            scope(exit) close(dirFD);
+            assert(canSpawnPosix(Config.none, [0, 1, 2], dirFD) == (increment == 0));
+            assert(!canSpawnPosix(Config.none, [0, dirFD, 2], dirFD));
+        }
+        assert(spawnProcess(["true"], null, Config.none, dir).wait() == 0);
+        count += increment;
+        assert(atomicLoad(prepares) == count);
+        foreach (config; [Config.newEnv, Config.inheritFDs])
+        {
+            assert(spawnProcess(["true"], null, config).wait() == 0);
+            count += increment;
+            assert(atomicLoad(prepares) == count);
+        }
+
+        auto withFunction = Config(preExecFunction: () => true);
+        auto withDelegate = Config(preExecDelegate: () => true);
+        foreach (config; [withFunction, withDelegate])
+        {
+            assert(spawnProcess(["true"], null, config).wait() == 0);
+            assert(atomicLoad(prepares) == ++count);
+        }
+        // A flag outside the allowlist of canSpawnPosix selects fork.
+        assert(!canSpawnPosix(Config.detached, [0, 1, 2], -1));
+        cast(void) spawnProcess(["true"], null, Config.detached);
+        assert(atomicLoad(prepares) == ++count);
+
+        if (geteuid() != 0)
+        {
+            assert(chmod(dir.toStringz, 0x180) == 0); // 0600
+            auto message = collectExceptionMsg!ProcessException(
+                spawnProcess(["true"], null, Config.none, dir));
+            assert(message.startsWith("Failed to set working directory"), message);
+            assert(atomicLoad(prepares) == ++count);
+        }
+
+        rlimit original;
+        assert(getrlimit(RLIMIT_NOFILE, &original) == 0);
+        auto path = uniqueTempPath();
+        auto destination = File(path, "w");
+        scope(exit) remove(path);
+        // Reserve two free slots below the new limit for the fork startup pipe.
+        auto startupSlots = pipe();
+        auto fd = fcntl(destination.fileno, F_DUPFD,
+            1 + max(startupSlots.readEnd.fileno, startupSlots.writeEnd.fileno));
+        assert(fd > STDERR_FILENO);
+        startupSlots.readEnd.close();
+        startupSlots.writeEnd.close();
+        File stream;
+        stream.fdopen(fd, "w");
+        {
+            auto lowered = original;
+            lowered.rlim_cur = fd;
+            assert(setrlimit(RLIMIT_NOFILE, &lowered) == 0);
+            scope(exit) assert(setrlimit(RLIMIT_NOFILE, &original) == 0);
+
+            assert(!canSpawnPosix(Config.none, [0, fd, 2], -1));
+            assert(spawnProcess([nativeShell, "-c", "printf over-limit"], std.stdio.stdin,
+                stream, std.stdio.stderr, null, Config.retainStdout).wait() == 0);
+            assert(readText(path) == "over-limit");
+            assert(atomicLoad(prepares) == ++count);
+        }
+
+        assert(close(fd) == 0);
+        scope(exit) assert(dup2(STDOUT_FILENO, fd) == fd);
+        assert(!canSpawnPosix(Config.none, [0, fd, 2], -1));
+        assert(spawnProcess(["true"], std.stdio.stdin, stream, std.stdio.stderr,
+            null, Config.retainStdout).wait() == 0);
+        assert(atomicLoad(prepares) == ++count);
+    }
+
+    // Plain stdio redirection (pipes, files, stderr to stdout) gives identical
+    // results on the fork and posix_spawn paths.
+    @system unittest
+    {
+        import std.file : readText, remove, write;
+
+        const string[] command = [nativeShell, "-c", `read -r line; echo "$line"; echo err >&2`];
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto p = pipeProcessImpl!spawnProcessPosix(command, Redirect.all, null,
+                Config.none, null, method);
+            p.stdin.writeln("input");
+            p.stdin.close();
+            auto output = p.stdout.readln();
+            auto error = p.stderr.readln();
+            assert(p.pid.wait() == 0);
+            assert(output == "input\n" && error == "err\n");
+            return output ~ error;
+        });
+
+        auto inPath = uniqueTempPath();
+        auto outPath = uniqueTempPath();
+        auto errPath = uniqueTempPath();
+        write(inPath, "input\n");
+        scope(exit) remove(inPath);
+        scope(exit) remove(outPath);
+        scope(exit) remove(errPath);
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto pid = spawnProcessPosix(command, File(inPath), File(outPath, "w"),
+                File(errPath, "w"), null, Config.none, null, method);
+            assert(pid.wait() == 0);
+            auto output = readText(outPath);
+            auto error = readText(errPath);
+            assert(output == "input\n" && error == "err\n");
+            return output ~ error;
+        });
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto p = pipeProcessImpl!spawnProcessPosix([nativeShell, "-c", "echo out; echo err >&2"],
+                Redirect.stdout | Redirect.stderrToStdout, null, Config.none, null, method);
+            auto output = p.stdout.readln() ~ p.stdout.readln();
+            assert(p.pid.wait() == 0);
+            assert(output == "out\nerr\n");
+            return output;
+        });
+    }
+
+    // Redirecting stdout to stderr and stderr to stdout while the parent's own
+    // standard descriptors are files: checks the swap is applied correctly, that
+    // no descriptors leak into the parent (the temporaries are closed) and that
+    // a close-on-exec stdin of the parent is still inherited (self-dup2).
+    @system unittest
+    {
+        import core.sys.posix.fcntl : fcntl, F_GETFD, F_SETFD, FD_CLOEXEC;
+        import core.sys.posix.unistd : ftruncate;
+        import std.file : dirEntries, readText, remove, SpanMode, write;
+        import std.range.primitives : walkLength;
+        import std.typecons : tuple;
+
+        auto inPath = uniqueTempPath();
+        write(inPath, "input\n");
+        scope(exit) remove(inPath);
+        auto outPath = uniqueTempPath();
+        auto errPath = uniqueTempPath();
+        auto outFile = File(outPath, "w");
+        scope(exit) remove(outPath);
+        auto errFile = File(errPath, "w");
+        scope(exit) remove(errPath);
+
+        std.stdio.stdout.flush();
+        std.stdio.stderr.flush();
+        auto savedIn = dup(STDIN_FILENO);
+        auto savedOut = dup(STDOUT_FILENO);
+        auto savedErr = dup(STDERR_FILENO);
+        assert(savedIn >= 0 && savedOut >= 0 && savedErr >= 0);
+        auto inFlags = fcntl(STDIN_FILENO, F_GETFD);
+        auto outFlags = fcntl(STDOUT_FILENO, F_GETFD);
+        auto errFlags = fcntl(STDERR_FILENO, F_GETFD);
+        assert(inFlags >= 0 && outFlags >= 0 && errFlags >= 0);
+        scope(exit)
+        {
+            assert(dup2(savedIn, STDIN_FILENO) == STDIN_FILENO);
+            assert(dup2(savedOut, STDOUT_FILENO) == STDOUT_FILENO);
+            assert(dup2(savedErr, STDERR_FILENO) == STDERR_FILENO);
+            assert(fcntl(STDIN_FILENO, F_SETFD, inFlags) == 0);
+            assert(fcntl(STDOUT_FILENO, F_SETFD, outFlags) == 0);
+            assert(fcntl(STDERR_FILENO, F_SETFD, errFlags) == 0);
+            close(savedIn);
+            close(savedOut);
+            close(savedErr);
+        }
+        assert(dup2(outFile.fileno, STDOUT_FILENO) == STDOUT_FILENO);
+        assert(dup2(errFile.fileno, STDERR_FILENO) == STDERR_FILENO);
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto input = File(inPath);
+            assert(dup2(input.fileno, STDIN_FILENO) == STDIN_FILENO);
+            assert(fcntl(STDIN_FILENO, F_SETFD, FD_CLOEXEC) == 0);
+            assert(ftruncate(outFile.fileno, 0) == 0);
+            assert(ftruncate(errFile.fileno, 0) == 0);
+            outFile.seek(0);
+            errFile.seek(0);
+            auto before = dirEntries("/proc/self/fd", SpanMode.shallow).walkLength;
+            auto p = pipeProcessImpl!spawnProcessPosix(
+                [nativeShell, "-c", `read -r line; echo "$line"; echo err >&2`],
+                Redirect.stdoutToStderr | Redirect.stderrToStdout, null, Config.none, null, method);
+            assert(p.pid.wait() == 0);
+            assert(dirEntries("/proc/self/fd", SpanMode.shallow).walkLength == before);
+            auto output = readText(outPath);
+            auto error = readText(errPath);
+            assert(output == "err\n" && error == "input\n");
+            return tuple(output, error);
+        });
+    }
+
+    // All 27 combinations of parent descriptors 0-2 as the child's stdin, stdout
+    // and stderr, plus sources above stderr, produce the same output files on
+    // both paths. This exercises the dup2 ordering and the temporaries.
+    @system unittest
+    {
+        import core.sys.posix.fcntl : fcntl, F_GETFD, F_SETFD;
+        import std.file : mkdir, readText, rmdirRecurse;
+        import std.path : buildPath;
+
+        auto dir = uniqueTempPath();
+        mkdir(dir);
+        scope(exit) rmdirRecurse(dir);
+        string[4] paths = [buildPath(dir, "a"), buildPath(dir, "b"),
+            buildPath(dir, "c"), buildPath(dir, "d")];
+        File[3] stdStreams = [std.stdio.stdin, std.stdio.stdout, std.stdio.stderr];
+
+        void checkMapping(int input, int output, int error)
+        {
+            checkSpawnMethods((SpawnMethod method)
+            {
+                File[4] files;
+                foreach (i, path; paths)
+                    files[i] = File(path, "w+");
+
+                File[4] streams = [stdStreams[0], stdStreams[1], stdStreams[2], files[3]];
+                {
+                    int[3] saved;
+                    int[3] flags;
+                    std.stdio.stdout.flush();
+                    std.stdio.stderr.flush();
+                    foreach (fd; 0 .. 3)
+                    {
+                        saved[fd] = dup(fd);
+                        flags[fd] = fcntl(fd, F_GETFD);
+                        assert(saved[fd] > STDERR_FILENO && flags[fd] >= 0);
+                    }
+                    scope(exit) foreach (fd; 0 .. 3)
+                    {
+                        assert(dup2(saved[fd], fd) == fd);
+                        assert(fcntl(fd, F_SETFD, flags[fd]) == 0);
+                        close(saved[fd]);
+                    }
+                    foreach (fd; 0 .. 3)
+                        assert(dup2(files[fd].fileno, fd) == fd);
+
+                    auto pid = spawnProcessPosix(
+                        [nativeShell, "-c", "printf 0 >&0 && printf 1 && printf 2 >&2"],
+                        streams[input], streams[output], streams[error], null,
+                        Config.retainStdin | Config.retainStdout | Config.retainStderr,
+                        null, method);
+                    assert(pid.wait() == 0);
+                }
+
+                string[4] observed;
+                foreach (i, path; paths)
+                    observed[i] = readText(path);
+                return observed;
+            });
+        }
+
+        foreach (input; 0 .. 3)
+            foreach (output; 0 .. 3)
+                foreach (error; 0 .. 3)
+                    checkMapping(input, output, error);
+        // Index 3 supplies an ordinary file descriptor above stderr.
+        checkMapping(3, 0, 0);
+        checkMapping(3, 3, 3);
+    }
+
+    // Descriptors above stderr that the parent holds are closed in the child
+    // unless Config.inheritFDs is set. The stream and workDir descriptors must
+    // not be visible to the child on either path (with inheritFDs too), which
+    // checks the explicit close(workDirFD) mirroring the fork child.
+    @system unittest
+    {
+        import core.sys.posix.fcntl : fcntl, F_DUPFD;
+        import std.conv : text;
+        import std.file : mkdir, readText, remove, rmdir;
+
+        auto dir = uniqueTempPath();
+        mkdir(dir);
+        scope(exit) rmdir(dir);
+
+        auto fd = fcntl(STDERR_FILENO, F_DUPFD, STDERR_FILENO + 1);
+        assert(fd > STDERR_FILENO);
+        scope(exit) close(fd);
+        foreach (inherit; [false, true])
+        {
+            auto config = Config.retainStdout | (inherit ? Config.inheritFDs : Config.none);
+            checkSpawnMethods((SpawnMethod method)
+            {
+                auto outPath = uniqueTempPath();
+                auto outFile = File(outPath, "w");
+                scope(exit) remove(outPath);
+                auto command = [nativeShell, "-c",
+                    "test " ~ (inherit ? "-e" : "! -e") ~ " /proc/self/fd/" ~ text(fd)
+                    ~ " && test ! -e /proc/self/fd/" ~ text(outFile.fileno)
+                    ~ ` || exit 1; for fd in /proc/self/fd/*; do test "$fd" -ef . && exit 1; done; echo checked`];
+                auto pid = spawnProcessPosix(command, std.stdio.stdin, outFile, std.stdio.stderr,
+                    null, config, dir, method);
+                assert(pid.wait() == 0);
+                auto output = readText(outPath);
+                assert(output == "checked\n");
+                return output;
+            });
+        }
+    }
+
+    // A working directory is applied before exec: a relative executable path
+    // is resolved against it, and the child's cwd is the requested directory.
+    @system unittest
+    {
+        import core.sys.posix.sys.stat : chmod;
+        import core.stdc.stdlib : free;
+        import core.sys.posix.stdlib : realpath;
+        import std.file : mkdir, rmdirRecurse, write;
+        import std.path : buildPath;
+        import std.string : fromStringz, toStringz;
+        import std.typecons : tuple;
+
+        auto dir = uniqueTempPath();
+        mkdir(dir);
+        scope(exit) rmdirRecurse(dir);
+        auto canonicalDir = realpath(dir.toStringz, null);
+        scope(exit) free(canonicalDir);
+        assert(canonicalDir !is null);
+        auto script = buildPath(dir, "script");
+        write(script, "#!" ~ nativeShell ~ "\necho relative\n");
+        assert(chmod(script.toStringz, 0x1C0) == 0); // 0700
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto pwd = pipeProcessImpl!spawnProcessPosix(["pwd", "-P"], Redirect.stdout, null,
+                Config.none, dir, method);
+            auto relative = pipeProcessImpl!spawnProcessPosix(["./script"], Redirect.stdout,
+                null, Config.none, dir, method);
+            auto workingDirectory = pwd.stdout.readln();
+            auto output = relative.stdout.readln();
+            assert(pwd.pid.wait() == 0 && relative.pid.wait() == 0);
+            assert(workingDirectory == canonicalDir.fromStringz ~ "\n" && output == "relative\n");
+            return tuple(workingDirectory, output);
+        });
+    }
+
+    // Environment handling (newEnv, extra variables, overriding an inherited
+    // variable) is the same on both paths.
+    @system unittest
+    {
+        import std.stdio : KeepTerminator;
+        import std.typecons : tuple;
+
+        enum variable = "STD_PROCESS_POSIX_SPAWN_UNITTEST";
+        const previous = environment.get(variable);
+        environment[variable] = "parent";
+        scope(exit)
+        {
+            if (previous is null)
+                environment.remove(variable);
+            else
+                environment[variable] = previous;
+        }
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            string run(const string[string] env, Config config)
+            {
+                auto p = pipeProcessImpl!spawnProcessPosix(["env"], Redirect.stdout,
+                    env, config, null, method);
+                string output;
+                foreach (line; p.stdout.byLine(KeepTerminator.yes))
+                    output ~= line;
+                assert(p.pid.wait() == 0);
+                return output;
+            }
+
+            import std.algorithm.searching : canFind;
+            auto empty = run(null, Config.newEnv);
+            auto fresh = run(["PATH": "/no-such-directory", variable: "child"], Config.newEnv);
+            auto merged = run([variable: "override"], Config.none);
+            assert(empty == "");
+            assert(fresh.canFind("PATH=/no-such-directory\n") && fresh.canFind(variable ~ "=child\n"));
+            assert(merged.canFind(variable ~ "=override\n") && !merged.canFind(variable ~ "=parent\n"));
+            return tuple(empty, fresh, merged);
+        });
+    }
+
+    // Exec failures (missing file, not executable) are reported synchronously
+    // with the "Failed to execute" message on both paths. The failed child is
+    // reaped on both paths (glibc does so itself for posix_spawn), so it does
+    // not remain as a zombie.
+    @system unittest
+    {
+        import core.sys.posix.sys.stat : chmod;
+        import core.sys.posix.unistd : getpid;
+        import std.algorithm.searching : all, startsWith;
+        import std.ascii : isDigit;
+        import std.conv : to;
+        import std.exception : collectExceptionMsg;
+        import std.file : dirEntries, readText, remove, SpanMode, write;
+        import std.string : lastIndexOf, split, toStringz;
+
+        // PIDs of this process's children that have not been reaped. A failed
+        // child may still be exiting when spawnProcess throws, so all states
+        // count, not just zombies.
+        string[] unreapedChildren()
+        {
+            string[] result;
+            foreach (entry; dirEntries("/proc", SpanMode.shallow))
+            {
+                if (!entry.name["/proc/".length .. $].all!isDigit)
+                    continue;
+                string stat;
+                try
+                    stat = readText(entry.name ~ "/stat");
+                catch (Exception) // The process exited meanwhile.
+                    continue;
+                // Skip "pid (comm) ", where comm may contain spaces and parentheses.
+                auto fields = stat[stat.lastIndexOf(')') + 2 .. $].split(' ');
+                if (fields[1].to!int == getpid())
+                    result ~= entry.name;
+            }
+            return result;
+        }
+
+        auto path = uniqueTempPath();
+        void checkError()
+        {
+            checkSpawnMethods((SpawnMethod method)
+            {
+                auto children = unreapedChildren();
+                auto message = collectExceptionMsg!ProcessException(spawnProcessPosix(
+                    [path], std.stdio.stdin, std.stdio.stdout, std.stdio.stderr,
+                    null, Config.none, null, method));
+                assert(message.startsWith("Failed to execute '" ~ path ~ "'"), message);
+                assert(unreapedChildren() == children, "failed spawn left an unreaped child");
+                return message;
+            });
+        }
+
+        checkError();
+        write(path, "");
+        scope(exit) remove(path);
+        assert(chmod(path.toStringz, 0x1A4) == 0); // 0644
+        checkError();
+        assert(chmod(path.toStringz, 0x1C0) == 0); // 0700
+        checkError();
+    }
+
+    // The caller's signal mask and ignored dispositions are inherited by the
+    // child on both paths, confirming no SETSIGMASK/SETSIGDEF attributes are needed.
+    @system unittest
+    {
+        import core.sys.posix.signal : sigaction, sigaction_t, SIGHUP, SIG_IGN, SIGUSR1;
+        import std.algorithm.searching : startsWith;
+        import std.conv : to;
+        import std.string : strip;
+        import std.typecons : tuple;
+
+        sigset_t mask, previousMask;
+        assert(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGUSR1) == 0);
+        assert(pthread_sigmask(SIG_BLOCK, &mask, &previousMask) == 0);
+        scope(exit) assert(pthread_sigmask(SIG_SETMASK, &previousMask, null) == 0);
+        sigaction_t ignore, previousAction;
+        ignore.sa_handler = SIG_IGN;
+        assert(sigemptyset(&ignore.sa_mask) == 0);
+        assert(sigaction(SIGHUP, &ignore, &previousAction) == 0);
+        scope(exit) assert(sigaction(SIGHUP, &previousAction, null) == 0);
+
+        checkSpawnMethods((SpawnMethod method)
+        {
+            auto p = pipeProcessImpl!spawnProcessPosix(["cat", "/proc/self/status"],
+                Redirect.stdout, null, Config.none, null, method);
+            string blocked, ignored;
+            foreach (line; p.stdout.byLine)
+            {
+                if (line.startsWith("SigBlk:"))
+                    blocked = line.idup;
+                if (line.startsWith("SigIgn:"))
+                    ignored = line.idup;
+            }
+            assert(p.pid.wait() == 0);
+            assert(blocked.length && ignored.length);
+            assert((blocked["SigBlk:".length .. $].strip.to!ulong(16) & (1UL << (SIGUSR1 - 1))) != 0);
+            assert((ignored["SigIgn:".length .. $].strip.to!ulong(16) & (1UL << (SIGHUP - 1))) != 0);
+            return tuple(blocked, ignored);
+        });
     }
 }
 
@@ -2459,6 +3353,9 @@ struct Config
 
         If $(LREF preExecDelegate) is also set, it is called last.
 
+        Setting this hook forces `fork`, which can be costly when the parent
+        has a large address space.
+
         On Windows, this member is not available.
         */
         bool function() nothrow @nogc @safe preExecFunction;
@@ -2472,6 +3369,9 @@ struct Config
             async-signal-safe functions.)
 
         If $(LREF preExecFunction) is also set, it is called first.
+
+        Setting this hook forces `fork`, which can be costly when the parent
+        has a large address space.
 
         On Windows, this member is not available.
         */
