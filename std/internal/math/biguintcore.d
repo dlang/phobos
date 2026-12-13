@@ -1642,10 +1642,7 @@ BigDigit [] subInt(const scope BigDigit[] x, ulong y) pure nothrow @safe
     multibyteIncrementAssign!('-')(result[], lo);
     if (hi)
         multibyteIncrementAssign!('-')(result[1..$], hi);
-    if (result[$-1] == 0)
-        return result[0..$-1];
-    else
-        return result;
+    return removeLeadingZeros(result);
 }
 
 /**  General unsigned multiply routine for bigints.
