@@ -2190,6 +2190,19 @@ unittest
     assert(l5 == b5);
 }
 
+// https://github.com/dlang/phobos/issues/11191
+@safe unittest
+{
+    // The result needs one more word than either operand.
+    foreach (shift; [32, 64])
+    {
+        const p = BigInt(1) << shift;
+        const n = -(p - 1);
+        assert((n ^ 1) == -p);
+        assert((n & -2) == -p);
+    }
+}
+
 // https://issues.dlang.org/show_bug.cgi?id=11600
 @safe unittest
 {

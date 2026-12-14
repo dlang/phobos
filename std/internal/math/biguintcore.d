@@ -1399,7 +1399,8 @@ pure nothrow @safe
 BigDigit[] includeSign(scope const(BigDigit) [] x, size_t minSize, bool sign)
 pure nothrow @safe
 {
-    size_t length = (x.length > minSize) ? x.length : minSize;
+    // One more word, because a negative result can need one more than either operand.
+    size_t length = ((x.length > minSize) ? x.length : minSize) + 1;
     BigDigit [] result = new BigDigit[length];
     if (sign)
     {
