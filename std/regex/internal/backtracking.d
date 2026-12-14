@@ -135,7 +135,7 @@ final:
             // memory used in previous block
             size_t size = memory.ptr[-1];
             pureFree(memory.ptr-2);
-            memory = prev[0 .. size];
+            memory = prev[0 .. memory.length]; // all blocks have the same capacity
             lastState = size;
             return true;
         }
