@@ -2007,8 +2007,15 @@ version (StdDdoc)
         /// Get the underlying _path.
         @property string path() const { return null; }
 
+        /**
+         * Returns the path for a pathname socket, `"@name"` for a Linux
+         * abstract socket, or `null` for an unnamed socket.
+         * Only the leading null byte of an abstract name is replaced.
+         */
+        override string toAddrString() const { return null; }
+
         /// ditto
-        override string toString() const { return null; }
+        override string toString() const pure { return null; }
 
         override @property sockaddr* name() { return null; }
         override @property const(sockaddr)* name() const { return null; }
@@ -2101,9 +2108,25 @@ static if (is(sockaddr_un))
             return (cast(const(char)*) sun.sun_path.ptr)[0 .. len].idup;
         }
 
+        private string renderName() const pure
+        {
+            auto rawPath = path;
+            version (linux)
+            {
+                if (rawPath.length && rawPath[0] == '\0')
+                    return "@" ~ rawPath[1 .. $];
+            }
+            return rawPath;
+        }
+
+        override string toAddrString() const
+        {
+            return renderName();
+        }
+
         override string toString() const pure
         {
-            return path;
+            return renderName();
         }
     }
 
@@ -2145,7 +2168,9 @@ static if (is(sockaddr_un))
             scope(exit) listener.close();
             listener.bind(address);
             scope(exit) () @trusted { if (name[0]) remove(name.tempCString()); } ();
-            assert(listener.localAddress.toString == name);
+            auto local = cast(UnixAddress) listener.localAddress;
+            assert(local.path == name);
+            assert(local.toString == (name[0] ? name : "@" ~ name[1 .. $]));
 
             listener.listen(1);
 
@@ -2170,6 +2195,47 @@ static if (is(sockaddr_un))
             // See https://issues.dlang.org/show_bug.cgi?id=20544
             assertNotThrown(pair[1].remoteAddress().toString());
         }
+    }
+
+    @safe unittest
+    {
+        auto address = new UnixAddress("/run/test.sock");
+        assert(address.toString == "/run/test.sock");
+        assert(address.toAddrString == "/run/test.sock");
+    }
+
+    version (linux)
+    @safe unittest
+    {
+        auto address = new UnixAddress("\0abc");
+        assert(address.toString == "@abc");
+        assert(address.toAddrString == "@abc");
+        assert(address.path == "\0abc");
+    }
+
+    @safe unittest
+    {
+        sockaddr_un sun;
+        sun.sun_family = AddressFamily.UNIX;
+        auto address = new UnixAddress(sun);
+        address.setNameLen(sun.sun_path.offsetof);
+        assert(address.toString is null);
+        assert(address.toAddrString is null);
+    }
+
+    version (linux)
+    @safe unittest
+    {
+        import std.algorithm.searching : canFind;
+
+        auto socket = new Socket(AddressFamily.UNIX, SocketType.STREAM);
+        scope (exit) socket.close();
+        socket.bind(new UnixAddress(""));
+
+        auto name = socket.localAddress.toString;
+        assert(name.length == 6);
+        assert(name[0] == '@');
+        assert(!name.canFind('\0'));
     }
 }
 
