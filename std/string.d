@@ -1052,6 +1052,8 @@ if (!(isForwardRange!Range && isSomeChar!(ElementEncodingType!Range) &&
             assert(indexOf(to!S("def"), to!T("f"), No.caseSensitive) == 2);
             assert(indexOf(to!S("dfefffg"), to!T("fff"), No.caseSensitive) == 3);
             assert(indexOf(to!S("dfeffgfff"), to!T("fff"), No.caseSensitive) == 6);
+            // https://github.com/dlang/phobos/issues/11160
+            assert(indexOf(to!S("   Text"), to!T("Text"), No.caseSensitive) == 3);
 
             S sPlts = "Mars: the fourth Rock (Planet) from the Sun.";
             S sMars = "Who\'s \'My Favorite Maritian?\'";
