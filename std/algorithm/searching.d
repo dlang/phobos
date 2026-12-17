@@ -2162,6 +2162,13 @@ if (isForwardRange!R1 && isForwardRange!R2
         {
             return haystack[haystack.length .. haystack.length];
         }
+        // Only with the default predicate does the distance to skip after a
+        // failed match depend on the needle alone.
+        static if (is(typeof(pred) : string))
+            enum isDefaultPred = pred == "a == b";
+        else
+            enum isDefaultPred = false;
+
         // Optimization in case the ranges are both SortedRanges.
         // Binary search can be used to find the first occurrence
         // of the first element of the needle in haystack.
@@ -2216,13 +2223,20 @@ if (isForwardRange!R1 && isForwardRange!R2
                     if (!binaryFun!pred(haystack[k + i], needle[i]))
                         break;
                 }
-                if (skip == 0)
+                static if (isDefaultPred)
+                {
+                    if (skip == 0)
+                    {
+                        skip = 1;
+                        while (skip < needleLength && needle[lastIndex - skip] != last)
+                            ++skip;
+                    }
+                }
+                else
                 {
                     skip = 1;
-                    while (skip < needleLength && needle[needleLength - 1 - skip] != needle[needleLength - 1])
-                    {
+                    while (skip < needleLength && !binaryFun!pred(haystack[j], needle[lastIndex - skip]))
                         ++skip;
-                    }
                 }
                 j += skip;
             }
@@ -2232,12 +2246,15 @@ if (isForwardRange!R1 && isForwardRange!R2
             // @@@BUG@@@
             // auto needleBack = moveBack(needle);
             // Stage 1: find the step
-            size_t step = 1;
             auto needleBack = needle.back;
             needle.popBack();
-            for (auto i = needle.save; !i.empty && i.back != needleBack;
-                    i.popBack(), ++step)
+            static if (isDefaultPred)
             {
+                size_t step = 1;
+                for (auto i = needle.save; !i.empty && i.back != needleBack;
+                        i.popBack(), ++step)
+                {
+                }
             }
             // Stage 2: linear find
             size_t scout = needleLength - 1;
@@ -2256,6 +2273,16 @@ if (isForwardRange!R1 && isForwardRange!R2
                 {
                     // found
                     return cand;
+                }
+                static if (!isDefaultPred)
+                {
+                    size_t step = 1;
+                    for (auto i = needle.save; !i.empty; i.popBack(), ++step)
+                    {
+                        auto element = i.back;
+                        if (binaryFun!pred(haystack[scout], element))
+                            break;
+                    }
                 }
                 scout += step;
             }
@@ -2376,6 +2403,33 @@ if (isForwardRange!R1 && isForwardRange!R2
 @safe unittest
 {
     assert(find!"a == a"("abc","abc") == "abc");
+}
+
+// https://github.com/dlang/phobos/issues/11160
+@safe pure unittest
+{
+    // The two elements of the needle match each other only through `pred`.
+    assert([1, 2, 4].find!((a, b) => a % 2 == b % 2)([2, 4]) == [2, 4]);
+
+    // `pred` is neither symmetric nor callable with two needle elements.
+    static struct S { int x; }
+    assert([S(1), S(3), S(5)].find!((a, b) => a.x > b)([2, 1]) == [S(3), S(5)]);
+
+    // Same, with a needle that offers no random access.
+    static struct BiRange
+    {
+        int[] payload;
+    @safe pure nothrow @nogc:
+        @property bool empty() const { return payload.length == 0; }
+        @property BiRange save() { return this; }
+        @property int front() const { return payload[0]; }
+        @property int back() const { return payload[$ - 1]; }
+        void popFront() { payload = payload[1 .. $]; }
+        void popBack() { payload = payload[0 .. $ - 1]; }
+    }
+    static assert(isBidirectionalRange!BiRange && !isRandomAccessRange!BiRange);
+    assert([1, 2, 4].find!((a, b) => a % 2 == b % 2)(BiRange([2, 4])) == [2, 4]);
+    assert([S(1), S(3), S(5)].find!((a, b) => a.x > b)(BiRange([2, 1])) == [S(3), S(5)]);
 }
 
 // Internally used by some find() overloads above
