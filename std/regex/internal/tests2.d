@@ -720,3 +720,16 @@ version (none) // TODO: revist once we have proper benchmark framework
     // a valid multi-digit backref still works
     assertNotThrown(regex(`(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)\12`));
 }
+
+// https://github.com/dlang/phobos/issues/10473
+@safe unittest
+{
+    import std.array : replicate;
+
+    auto re = ctRegex!`^-+(a|b)`;
+    foreach (n; [7_167, 7_168, 20_000])
+    {
+        assert(matchFirst("-".replicate(n), re).empty);
+        assert(matchFirst("-".replicate(n) ~ "b", re).hit.length == n + 1);
+    }
+}
