@@ -1,0 +1,11 @@
+Amount of spaces for indentation in std.json.toString (and similar) is now settable.
+
+To use this feature, set the `indent` flag, for example:
+
+---
+import std.json;
+
+auto json = parseJSON(`{"name": "Bob"}`);
+auto humanReadable = json.toPrettyString(JSONOptions.none, 2);
+auto humanReadableWithCustomIndent = json.toPrettyString(JSONOptions.none, "	");
+---
