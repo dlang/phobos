@@ -575,8 +575,14 @@ switchStmtTupAssign:
                     static foreach (i; 0 .. A.length)
                     {
                         case i:
-                            (*zis)[i] = args[0].get!(typeof((*zis)[i]));
-                            break switchStmtTupAssign;
+                            alias Field = typeof((*zis)[i]);
+                            static if (is(typeof((*zis)[i] = args[0].get!Field)))
+                            {
+                                (*zis)[i] = args[0].get!Field;
+                                break switchStmtTupAssign;
+                            }
+                            else
+                                throw new VariantException("Tuple field is not assignable");
                     }
                     default:
                         throw new VariantException("Tuple index out of range");
@@ -3379,6 +3385,17 @@ if (isAlgebraic!VariantType && Handler.length > 0)
     assert(test[0] == 1);
     test[1] = 10;
     assert(test[1] == 10);
+}
+
+@system unittest
+{
+    import std.exception : assertThrown;
+
+    Variant test = Tuple!(int, immutable int)(1, 2);
+    test[0] = 10;
+    assert(test[0] == 10);
+    assertThrown!VariantException(test[1] = 20);
+    assert(test[1].get!(immutable int) == 2);
 }
 
 // https://github.com/dlang/phobos/issues/10062

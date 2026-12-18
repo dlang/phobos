@@ -943,6 +943,18 @@ else @system unittest
     send(tid, 0.5, Record("Alice", 31));
 }
 
+// https://github.com/dlang/phobos/issues/11193
+version (WASI) {} // WASI is single-threaded
+else @system unittest
+{
+    static struct Payload { int value; }
+
+    send(thisTid, 42, immutable Payload(123));
+    auto msg = receiveOnly!(int, immutable Payload)();
+    assert(msg[0] == 42);
+    assert(msg[1].value == 123);
+}
+
 version (WASI) {} // WASI is single-threaded
 else @system unittest
 {
