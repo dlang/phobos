@@ -43,6 +43,14 @@ if (is(Char : dchar))
     uint infiniteNesting;
     size_t[] memory;
     Trace[]  merge;
+    // With backreferences the outcome depends on the captures too, see merged.
+    // As that may forget an index, also track where the iteration of each loop began.
+    Group!DataIndex[] traced;
+    size_t[] loopStart;
+    // Traces of other captures put aside by merged, a hash table emptied by matchImpl
+    Trace[] spillTrace;
+    Group!DataIndex[] spillKey; // (slot + 1, generation), then the captures
+    size_t spilled, generation;
     static struct Trace
     {
         ulong mask;
@@ -77,19 +85,73 @@ final:
 
     static size_t initialMemory(const ref RegEx re)
     {
-        return stackSize(re)*size_t.sizeof + re.hotspotTableSize*Trace.sizeof;
+        return (stackSize(re) + loopCount(re))*size_t.sizeof + re.hotspotTableSize*Trace.sizeof
+            + loopCount(re)*re.ngroup*(Group!DataIndex).sizeof;
     }
 
     static size_t stackSize(const ref RegEx re)
     {
         size_t itemSize = stateSize
-            + re.ngroup * (Group!DataIndex).sizeof / size_t.sizeof;
+            + re.ngroup * (Group!DataIndex).sizeof / size_t.sizeof + loopCount(re);
         return initialStack * itemSize + 2;
+    }
+
+    static size_t loopCount(const ref RegEx re)
+    {
+        return re.backrefed.empty ? 0 : re.hotspotTableSize;
     }
 
     @property bool atStart(){ return index == 0; }
 
     @property bool atEnd(){ return index == s.lastIndex && s.atEnd; }
+
+    // Was the same state already tried? Then it's a failure.
+    bool merged(size_t slot)
+    {
+        if (!traced.empty)
+        {
+            auto seen = traced[slot * re.ngroup .. $][0 .. matches.length];
+            if (seen != matches)
+            {
+                if (merge[slot].mask)
+                    spill(slot, seen) = merge[slot];
+                merge[slot] = spilled ? spill(slot, matches) : Trace.init;
+                seen[] = matches[];
+            }
+        }
+        return merge[slot].mark(index);
+    }
+
+    // The trace of slot for these captures, added if not there yet
+    ref Trace spill(size_t slot, const(Group!DataIndex)[] caps)
+    {
+        immutable w = caps.length + 1;
+        if (2 * (spilled + 1) > spillTrace.length)
+        {
+            auto oldTrace = spillTrace, oldKey = spillKey;
+            spillTrace = new Trace[oldTrace.length ? 2 * oldTrace.length : 16];
+            spillKey = new Group!DataIndex[spillTrace.length * w];
+            spilled = 0;
+            foreach (i, t; oldTrace)
+                if (oldKey[i * w].end == generation)
+                    spill(oldKey[i * w].begin - 1, oldKey[i * w + 1 .. i * w + w]) = t;
+        }
+        immutable mask = spillTrace.length - 1;
+        for (size_t i = hashOf(caps, slot) & mask; ; i = (i + 1) & mask)
+        {
+            auto key = spillKey[i * w .. i * w + w];
+            if (key[0].end != generation)
+            {
+                key[0] = Group!DataIndex(slot + 1, generation);
+                key[1 .. $] = caps[];
+                spilled++;
+                spillTrace[i] = Trace.init;
+            }
+            else if (key[0].begin != slot + 1 || key[1 .. $] != caps)
+                continue;
+            return spillTrace[i];
+        }
+    }
 
     void next()
     {
@@ -145,6 +207,10 @@ final:
     {
         merge = arrayInChunk!(Trace)(re.hotspotTableSize, memBlock);
         merge[] = Trace.init;
+        traced = arrayInChunk!(Group!DataIndex)(loopCount(re)*re.ngroup, memBlock);
+        traced[] = Group!DataIndex.init;
+        loopStart = arrayInChunk!size_t(loopCount(re), memBlock);
+        loopStart[] = 0;
         memory = cast(size_t[]) memBlock;
         memory[0] = 0; // hidden pointer
         memory[1] = 0; // used size
@@ -236,8 +302,8 @@ final:
                 next();
             return val;
         }
-        else
-            return 0;
+        index = start; // atEnd is checked before the next attempt
+        return 0;
     }
 
     //lookup next match, fill matches with indices into input
@@ -315,6 +381,8 @@ final:
     +/
     int matchImpl() pure
     {
+        generation++; // empties the spill table
+        spilled = 0;
         if (nativeFn)
         {
             debug(std_regex_ctr) writeln("using C-T matcher");
@@ -464,6 +532,8 @@ final:
                     pc += re.ir[pc].data + IRL!(IR.InfiniteStart);
                     //now pc is at end IR.Infinite(Q)End
                     uint len = re.ir[pc].data;
+                    if (!loopStart.empty)
+                        loopStart[re.ir[pc + 1].raw] = index;
                     if (re.ir[pc].code == IR.InfiniteEnd)
                     {
                         pushState(pc+IRL!(IR.InfiniteEnd), counter);
@@ -479,6 +549,8 @@ final:
                     pc += re.ir[pc].data + IRL!(IR.InfiniteBloomStart);
                     //now pc is at end IR.InfiniteBloomEnd
                     immutable len = re.ir[pc].data;
+                    if (!loopStart.empty)
+                        loopStart[re.ir[pc + 1].raw] = index;
                     immutable filterIdx = re.ir[pc+2].raw;
                     if (re.filters[filterIdx][front])
                         pushState(pc+IRL!(IR.InfiniteBloomEnd), counter);
@@ -489,7 +561,7 @@ final:
                     break;
                 case IR.RepeatEnd:
                 case IR.RepeatQEnd:
-                    if (merge[re.ir[pc + 1].raw+counter].mark(index))
+                    if (merged(re.ir[pc + 1].raw+counter))
                     {
                         // merged!
                         goto L_backtrack;
@@ -528,7 +600,17 @@ final:
                 case IR.InfiniteEnd:
                 case IR.InfiniteQEnd:
                     debug(std_regex_matcher) writeln("Infinited nesting:", infiniteNesting);
-                    if (merge[re.ir[pc + 1].raw+counter].mark(index))
+                    if (!loopStart.empty)
+                    {
+                        if (loopStart[re.ir[pc + 1].raw] == index)
+                        {
+                            // empty iteration, leave the loop
+                            pc += IRL!(IR.InfiniteEnd);
+                            break;
+                        }
+                        loopStart[re.ir[pc + 1].raw] = index;
+                    }
+                    if (merged(re.ir[pc + 1].raw+counter))
                     {
                         // merged!
                         goto L_backtrack;
@@ -547,7 +629,17 @@ final:
                     break;
                 case IR.InfiniteBloomEnd:
                     debug(std_regex_matcher) writeln("Infinited nesting:", infiniteNesting);
-                    if (merge[re.ir[pc + 1].raw+counter].mark(index))
+                    if (!loopStart.empty)
+                    {
+                        if (loopStart[re.ir[pc + 1].raw] == index)
+                        {
+                            // empty iteration, leave the loop
+                            pc += IRL!(IR.InfiniteBloomEnd);
+                            break;
+                        }
+                        loopStart[re.ir[pc + 1].raw] = index;
+                    }
+                    if (merged(re.ir[pc + 1].raw+counter))
                     {
                         // merged!
                         goto L_backtrack;
@@ -563,7 +655,7 @@ final:
                     pc -= len;
                     break;
                 case IR.OrEnd:
-                    if (merge[re.ir[pc + 1].raw+counter].mark(index))
+                    if (merged(re.ir[pc + 1].raw+counter))
                     {
                         // merged!
                         goto L_backtrack;
@@ -746,7 +838,7 @@ final:
     //helper function, saves engine state
     void pushState(uint pc, uint counter)
     {
-        if (stateSize + 2 * matches.length > stackAvail)
+        if (stateSize + 2 * matches.length + loopStart.length > stackAvail)
         {
             newStack();
         }
@@ -755,6 +847,7 @@ final:
         lastState += stateSize;
         memory[lastState .. lastState + 2 * matches.length] = (cast(size_t[]) matches)[];
         lastState += 2*matches.length;
+        stackPush(loopStart);
         debug(std_regex_matcher)
             writefln("Saved(pc=%s) front: %s src: %s",
                 pc, front, s[index .. s.lastIndex]);
@@ -765,6 +858,7 @@ final:
     {
         if (!lastState && !prevStack())
             return false;
+        stackPop(loopStart);
         lastState -= 2*matches.length;
         auto pm = cast(size_t[]) matches;
         pm[] = memory[lastState .. lastState + 2 * matches.length];
@@ -826,6 +920,7 @@ struct CtContext
     //to mark the portion of matches to save
     int match, total_matches;
     int reserved;
+    size_t loops; // size of loopStart
     const(CodepointInterval)[][] charsets;
 
 
@@ -841,6 +936,7 @@ struct CtContext
         match = 1;
         reserved = 1; //first match is skipped
         total_matches = re.ngroup;
+        loops = re.backrefed.empty ? 0 : re.hotspotTableSize;
         foreach (ref set; re.charsets)
         {
             charsets ~= set.intervals;
@@ -852,6 +948,7 @@ struct CtContext
         CtContext ct;
         ct.total_matches = e - s;
         ct.match = 1;
+        ct.loops = loops;
         return ct;
     }
 
@@ -875,6 +972,9 @@ struct CtContext
         else
             text ~= ctSub("
                     stackPop(matches[$$..$]);", reserved);
+        if (loops)
+            text ~= "
+                    stackPop(loopStart);";
         return text;
     }
 
@@ -885,7 +985,10 @@ struct CtContext
                     if (stackAvail < $$*(Group!(DataIndex)).sizeof/size_t.sizeof + $$)
                     {
                         newStack();
-                    }", match - reserved, cast(int) counter + 2);
+                    }", match - reserved, cast(int) counter + 2 + loops);
+        if (loops)
+            text ~= "
+                    stackPush(loopStart);";
         if (match < total_matches)
             text ~= ctSub("
                     stackPush(matches[$$..$$]);", reserved, match);
@@ -936,7 +1039,13 @@ struct CtContext
             //start/end codegen
             //r.addr is at last test+ jump of loop, addr+1 is body of loop
             nir = ir[ir[0].length + len .. $];
-            r.code = ctGenFixupCode(ir[0 .. ir[0].length], addr, r.addr) ~ r.code;
+            if (infLoop && loops)
+                r.code = ctSub(`
+                case $$:
+                    loopStart[$$] = size_t.max;
+                    goto case $$;`, addr, nir[1].raw, r.addr) ~ r.code;
+            else
+                r.code = ctGenFixupCode(ir[0 .. ir[0].length], addr, r.addr) ~ r.code;
             r.code ~= ctGenFixupCode(nir, r.addr, addr+1);
             r.addr += 2;   //account end instruction + restore state
             ir = nir;
@@ -1054,6 +1163,21 @@ struct CtContext
         return r;
     }
 
+    // generate code to stop a loop from going over the same ground,
+    // addr+2 is the way out of an infinite loop
+    string mergeCode(uint slot, int addr, bool infinite = true)
+    {
+        return (loops && infinite ? ctSub(`if (loopStart[$$] == index)
+                        goto case $$; // empty iteration
+                    loopStart[$$] = index;
+                    `, slot, addr+2, slot) : "")
+            ~ ctSub(`if (merged($$+counter))
+                    {
+                        // merged!
+                        goto L_backtrack;
+                    }`, slot);
+    }
+
     // generate fixup code for instruction in ir,
     // fixup means it has an alternative way for control flow
     string ctGenFixupCode(const(Bytecode)[] ir, int addr, int fixup)
@@ -1077,11 +1201,7 @@ struct CtContext
         case IR.InfiniteEnd:
             testCode = ctQuickTest(ir[IRL!(IR.InfiniteEnd) .. $],addr + 1);
             r ~= ctSub( `
-                    if (merge[$$+counter].mark(index))
-                    {
-                        // merged!
-                        goto L_backtrack;
-                    }
+                    $$
 
                     $$
                     {
@@ -1090,7 +1210,7 @@ struct CtContext
                     goto case $$;
                 case $$: //restore state and go out of loop
                     $$
-                    goto case;`, ir[1].raw, testCode, saveCode(addr+1), fixup,
+                    goto case;`, mergeCode(ir[1].raw, addr), testCode, saveCode(addr+1), fixup,
                     addr+1, restoreCode());
             ir = ir[ir[0].length..$];
             break;
@@ -1098,11 +1218,7 @@ struct CtContext
             //TODO: check bloom filter and skip on failure
             testCode = ctQuickTest(ir[IRL!(IR.InfiniteBloomEnd) .. $],addr + 1);
             r ~= ctSub( `
-                    if (merge[$$+counter].mark(index))
-                    {
-                        // merged!
-                        goto L_backtrack;
-                    }
+                    $$
 
                     $$
                     {
@@ -1111,7 +1227,7 @@ struct CtContext
                     goto case $$;
                 case $$: //restore state and go out of loop
                     $$
-                    goto case;`, ir[1].raw, testCode, saveCode(addr+1), fixup,
+                    goto case;`, mergeCode(ir[1].raw, addr), testCode, saveCode(addr+1), fixup,
                     addr+1, restoreCode());
             ir = ir[ir[0].length..$];
             break;
@@ -1119,11 +1235,7 @@ struct CtContext
             testCode = ctQuickTest(ir[IRL!(IR.InfiniteEnd) .. $],addr + 1);
             auto altCode = testCode.length ? ctSub("else goto case $$;", fixup) : "";
             r ~= ctSub( `
-                    if (merge[$$+counter].mark(index))
-                    {
-                        // merged!
-                        goto L_backtrack;
-                    }
+                    $$
 
                     $$
                     {
@@ -1133,7 +1245,7 @@ struct CtContext
                     $$
                 case $$://restore state and go inside loop
                     $$
-                    goto case $$;`, ir[1].raw,
+                    goto case $$;`, mergeCode(ir[1].raw, addr),
                     testCode, saveCode(addr+1), addr+2, altCode,
                     addr+1, restoreCode(), fixup);
             ir = ir[ir[0].length..$];
@@ -1150,17 +1262,13 @@ struct CtContext
             immutable min = ir[3].raw;
             immutable max = ir[4].raw;
             r ~= ctSub(`
-                    if (merge[$$+counter].mark(index))
-                    {
-                        // merged!
-                        goto L_backtrack;
-                    }
+                    $$
                     if (counter < $$)
                     {
                         debug(std_regex_matcher) writeln("RepeatEnd min case pc=", $$);
                         counter += $$;
                         goto case $$;
-                    }`,  ir[1].raw, min, addr, step, fixup);
+                    }`,  mergeCode(ir[1].raw, addr, false), min, addr, step, fixup);
             if (ir[0].code == IR.RepeatEnd)
             {
                 string counter_expr = ctSub("counter % $$", step);

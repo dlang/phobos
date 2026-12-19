@@ -766,3 +766,28 @@ version (none) // TODO: revist once we have proper benchmark framework
     assert(matchFirst("abbb", ctRegex!`^ab{2,3}?$`));
     assert(matchFirst("abcbc", ctRegex!`^a(?:bc){1,2}?$`));
 }
+
+// https://github.com/dlang/phobos/issues/10152
+@safe unittest
+{
+    static void check(string pattern, string input, string hit)()
+    {
+        auto rt = matchFirst(input, regex(pattern));
+        assert(rt.empty ? hit is null : rt.hit == hit, pattern ~ " on " ~ input);
+        auto ct = matchFirst(input, ctRegex!pattern);
+        assert(ct.empty ? hit is null : ct.hit == hit, "ctRegex " ~ pattern ~ " on " ~ input);
+    }
+
+    check!(`(.).*\1`, "xaya", "aya");
+    check!(`(..).*\1`, "xabcabx", "abcab");
+    check!(`(\w+) \1`, "xthe the cat", "the the");
+    check!(`(.+)\1`, "xabab", "abab");
+    // https://github.com/dlang/phobos/issues/10692
+    check!(`^(1+)\1+$`, "1111111", "1111111");
+    check!(`^(11+)\1+$`, "1111111", null);
+    // loops with an empty iteration have to end
+    check!(`^(a?b?)*\1$`, "babbbb", "babbbb");
+    check!(`^(a*)*\1$`, "aab", null);
+    check!(`^((a*?)*?b)\1`, "abab", "abab");
+    check!(`a*(b?(?:.b)*?)\1$`, "ab", "");
+}
