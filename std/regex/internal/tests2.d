@@ -791,3 +791,23 @@ version (none) // TODO: revist once we have proper benchmark framework
     check!(`^((a*?)*?b)\1`, "abab", "abab");
     check!(`a*(b?(?:.b)*?)\1$`, "ab", "");
 }
+
+// https://github.com/dlang/phobos/issues/10253
+@safe unittest
+{
+    import std.algorithm.comparison : equal;
+    import std.algorithm.iteration : map;
+
+    // an empty match right after a non-empty one
+    assert(matchAll("ab-cd", ctRegex!`b*`).map!(c => c.pre.length).equal([0, 1, 2, 3, 4, 5]));
+    assert(matchAll("ab-cd", ctRegex!`b*()\1`).map!(c => c.pre.length).equal([0, 1, 2, 3, 4, 5]));
+    enum text = "line1\nline2\n    \nline3\n";
+    assert(matchAll(text, ctRegex!`(.*)`).map!(c => c.hit)
+        .equal(matchAll(text, regex(`(.*)`)).map!(c => c.hit)));
+
+    // the same with the runtime engine, iterating without copying the range
+    size_t[] starts;
+    foreach (m; matchAll("ab", regex(`c|a*()\1`)))
+        starts ~= m.pre.length;
+    assert(starts == [0, 1, 2]);
+}

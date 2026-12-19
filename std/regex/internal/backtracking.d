@@ -291,6 +291,7 @@ final:
     int matchFinalize()
     {
         immutable start = index;
+        merge[] = Trace.init; // marks left by an earlier match are not failures
         immutable val = matchImpl();
         if (val)
         {//stream is updated here
