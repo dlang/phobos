@@ -56,6 +56,7 @@ Macros:
 CSTDIO=$(HTTP cplusplus.com/reference/cstdio/$1/, $1)
  */
 module std.stdio;
+static import core.stdc.errno;
 
 /*
 # Glossary
@@ -5006,7 +5007,8 @@ struct lines
             }
         }
         // can only reach when _FGETC returned -1
-        if (!f.eof) throw new StdioException("Error in reading file"); // error occurred
+        const error = core.stdc.errno.errno;
+        if (!f.eof) throw new StdioException("Error in reading file", error);
         return result;
     }
 }
@@ -5241,7 +5243,8 @@ private struct ChunksImpl
             if (r != size)
             {
                 // error occurred
-                if (!f.eof) throw new StdioException(null);
+                const error = core.stdc.errno.errno;
+                if (!f.eof) throw new StdioException(null, error);
                 buffer.length = r;
             }
             static if (is(typeof(dg(tally, buffer))))
@@ -5336,12 +5339,12 @@ if (is(typeof(copy(data, stdout.lockingBinaryWriter))))
  */
 class StdioException : Exception
 {
-    static import core.stdc.errno;
     /// Operating system error code.
     uint errno;
 
 /**
-Initialize with a message and an error code.
+Initialize with a message and an error code. Capture and pass the code
+explicitly to preserve it across argument evaluation and allocation.
 */
     this(string message, uint e = core.stdc.errno.errno) @trusted
     {
@@ -5357,13 +5360,15 @@ Initialize with a message and an error code.
 /** Convenience functions that throw an `StdioException`. */
     static void opCall(string msg) @safe
     {
-        throw new StdioException(msg);
+        const error = core.stdc.errno.errno;
+        throw new StdioException(msg, error);
     }
 
 /// ditto
     static void opCall() @safe
     {
-        throw new StdioException(null, core.stdc.errno.errno);
+        const error = core.stdc.errno.errno;
+        throw new StdioException(null, error);
     }
 }
 
@@ -5963,14 +5968,15 @@ version (linux)
         static import core.sys.posix.unistd;
         static import sock = core.sys.posix.sys.socket;
         import std.conv : to;
-        import std.exception : enforce;
         import std.internal.cstring : tempCString;
 
-        auto h = enforce( gethostbyname(host.tempCString()),
-            new StdioException("gethostbyname"));
+        auto h = gethostbyname(host.tempCString());
+        if (h is null)
+            StdioException("gethostbyname");
 
         int s = sock.socket(sock.AF_INET, sock.SOCK_STREAM, 0);
-        enforce(s != -1, new StdioException("socket"));
+        if (s == -1)
+            StdioException("socket");
 
         scope(failure)
         {
@@ -5986,8 +5992,8 @@ version (linux)
         addr.sin_port = htons(port);
         memcpy(&addr.sin_addr.s_addr, h.h_addr, h.h_length);
 
-        enforce(sock.connect(s, cast(sock.sockaddr*) &addr, addr.sizeof) != -1,
-            new StdioException("Connect failed"));
+        if (sock.connect(s, cast(sock.sockaddr*) &addr, addr.sizeof) == -1)
+            StdioException("Connect failed");
 
         File f;
         f.fdopen(s, "w+", host ~ ":" ~ to!string(port));

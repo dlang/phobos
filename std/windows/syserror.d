@@ -48,7 +48,8 @@ version (StdDdoc)
 
     /++
         If `!!value` is true, `value` is returned. Otherwise,
-        $(D new WindowsException(GetLastError(), msg)) is thrown.
+        a `WindowsException` is thrown with the error code captured before
+        evaluating the message.
         `WindowsException` assumes that the last operation set
         `GetLastError()` appropriately.
 
@@ -183,7 +184,10 @@ string file = __FILE__, size_t line = __LINE__)
 if (isSomeString!S)
 {
     if (!value)
-        throw new WindowsException(GetLastError(), to!string(msg), file, line);
+    {
+        const error = GetLastError();
+        throw new WindowsException(error, to!string(msg), file, line);
+    }
     return value;
 }
 
@@ -191,6 +195,7 @@ T wenforce(T)(T condition, const(char)[] name, const(wchar)* namez, string file 
 {
     if (condition)
         return condition;
+    const error = GetLastError();
     string names;
     if (!name)
     {
@@ -206,7 +211,7 @@ T wenforce(T)(T condition, const(char)[] name, const(wchar)* namez, string file 
     }
     else
         names = to!string(name);
-    throw new WindowsException(GetLastError(), names, file, line);
+    throw new WindowsException(error, names, file, line);
 }
 
 @system unittest
