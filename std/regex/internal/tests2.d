@@ -733,3 +733,26 @@ version (none) // TODO: revist once we have proper benchmark framework
         assert(matchFirst("-".replicate(n) ~ "b", re).hit.length == n + 1);
     }
 }
+
+// (?m)^ and (?m)$ match at line breaks only, and never inside \r\n
+@safe unittest
+{
+    import std.algorithm.comparison : equal;
+    import std.algorithm.iteration : map;
+
+    static bool at(R)(string s, R re, size_t[] want)
+    {
+        return matchAll(s, re).map!(c => c.pre.length).equal(want);
+    }
+    static void check(R1, R2)(R1 bol, R2 eol)
+    {
+        assert(at("xy\n", bol, [0, 3]));
+        assert(at("a\r\nb", bol, [0, 3]));
+        assert(at("a\n\nb", bol, [0, 2, 3]));
+        assert(at("x\ry", eol, [1, 3]));
+    }
+    check(regex(`(?m)^`), regex(`(?m)$`));
+    // a backreference selects the backtracking engine
+    check(regex(`(?m)()^\1`), regex(`(?m)()$\1`));
+    check(ctRegex!`(?m)^`, ctRegex!`(?m)$`);
+}
