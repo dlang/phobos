@@ -756,3 +756,13 @@ version (none) // TODO: revist once we have proper benchmark framework
     check(regex(`(?m)()^\1`), regex(`(?m)()$\1`));
     check(ctRegex!`(?m)^`, ctRegex!`(?m)$`);
 }
+
+// https://github.com/dlang/phobos/issues/11203
+@safe unittest
+{
+    assert(!matchFirst("abb", ctRegex!`^ab??$`));
+    assert(!matchFirst("abbc", ctRegex!`^ab??c`));
+    assert(!matchFirst("abcbc", ctRegex!`^a(?:bc)??$`));
+    assert(matchFirst("abbb", ctRegex!`^ab{2,3}?$`));
+    assert(matchFirst("abcbc", ctRegex!`^a(?:bc){1,2}?$`));
+}
