@@ -977,7 +977,7 @@ struct JSONValue
                 case JSONType.integer:
                     return store.integer == rhs.store.integer;
                 case JSONType.uinteger:
-                    return store.integer == rhs.store.uinteger;
+                    return store.integer >= 0 && store.integer == rhs.store.uinteger;
                 case JSONType.float_:
                     return store.integer == rhs.store.floating;
                 default:
@@ -987,7 +987,7 @@ struct JSONValue
             switch (rhs.type_tag)
             {
                 case JSONType.integer:
-                    return store.uinteger == rhs.store.integer;
+                    return rhs.store.integer >= 0 && store.uinteger == rhs.store.integer;
                 case JSONType.uinteger:
                     return store.uinteger == rhs.store.uinteger;
                 case JSONType.float_:
@@ -1103,6 +1103,17 @@ struct JSONValue
         assert(JSONValue.emptyArray != JSONValue.emptyObject);
 
         assert(parseJSON(`{"a": 1, "b": 2}`).opEquals(parseJSON(`{"b": 2, "a": 1}`)));
+    }
+
+    @safe unittest
+    {
+        assert(JSONValue(1L) == JSONValue(1UL));
+        assert(JSONValue(1UL) == JSONValue(1L));
+
+        assert(JSONValue(-1L) != JSONValue(ulong.max));
+        assert(JSONValue(ulong.max) != JSONValue(-1L));
+        assert(JSONValue(long.min) != JSONValue(1UL << 63));
+        assert(JSONValue(1UL << 63) != JSONValue(long.min));
     }
 
     /// Implements the foreach `opApply` interface for json arrays.
