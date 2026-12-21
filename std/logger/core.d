@@ -1577,7 +1577,7 @@ else @safe unittest
     sharedLog = new shared RaceLogger;
     scope(exit)
     {
-        sharedLog = oldSharedLog;
+        sharedLog = atomicLoad(oldSharedLog);
     }
     Thread toWaitFor;
     () @trusted { toWaitFor = new Thread(() { log("foo"); }).start(); }();
