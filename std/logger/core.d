@@ -1529,9 +1529,10 @@ class StdForwardLogger : Logger
 
     override protected void writeLogMsg(ref LogEntry payload) @trusted
     {
-        synchronized (sharedLog.mutex)
+        auto logger = cast() sharedLog;
+        synchronized (logger.mutex)
         {
-            (cast() sharedLog).forwardMsg(payload);
+            logger.forwardMsg(payload);
         }
     }
 }
