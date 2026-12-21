@@ -2662,11 +2662,9 @@ private
                 sm_lock.lock();
                 scope (exit) sm_lock.unlock();
 
-                if (sm_head)
-                {
-                    n = cast(Node*) sm_head;
-                    sm_head = sm_head.next;
-                }
+                n = cast(Node*) atomicLoad!(MemoryOrder.raw)(sm_head);
+                if (n)
+                    atomicStore!(MemoryOrder.raw)(sm_head, cast(shared(Node)*) n.next);
             }
             if (n)
             {
@@ -2688,9 +2686,8 @@ private
             sm_lock.lock();
             scope (exit) sm_lock.unlock();
 
-            auto sn = cast(shared(Node)*) n;
-            sn.next = sm_head;
-            sm_head = sn;
+            n.next = cast(Node*) atomicLoad!(MemoryOrder.raw)(sm_head);
+            atomicStore!(MemoryOrder.raw)(sm_head, cast(shared(Node)*) n);
         }
 
         void put(Node* n)
@@ -2762,11 +2759,8 @@ else @system unittest
 private @property shared(Mutex) initOnceLock()
 {
     static shared Mutex lock;
-    if (auto mtx = atomicLoad!(MemoryOrder.acq)(lock))
-        return mtx;
-    auto mtx = new shared Mutex;
-    if (cas(&lock, cast(shared) null, mtx))
-        return mtx;
+    if (atomicLoad!(MemoryOrder.acq)(lock) is null)
+        cas(&lock, cast(shared) null, new shared Mutex);
     return atomicLoad!(MemoryOrder.acq)(lock);
 }
 
@@ -2856,11 +2850,18 @@ auto ref initOnce(alias var)(lazy typeof(var) init, shared Mutex mutex)
     static shared bool flag;
     if (!atomicLoad!(MemoryOrder.acq)(flag))
     {
-        synchronized (mutex)
+        synchronized (atomicLoad!(MemoryOrder.raw)(mutex))
         {
             if (!atomicLoad!(MemoryOrder.raw)(flag))
             {
-                var = init;
+                static if (is(typeof(var = init)) && !__traits(compiles, { var = init; }))
+                {
+                    // Only rejected because of `-preview=nosharedaccess`. The mutex is held
+                    // and `flag` isn't set yet, so no other thread can be accessing `var`.
+                    *cast(typeof(cast() var)*) &var = cast() init;
+                }
+                else
+                    var = init;
                 static if (!is(immutable typeof(var) == immutable noreturn))
                     atomicStore!(MemoryOrder.rel)(flag, true);
             }
@@ -2906,6 +2907,92 @@ else @system unittest
     initOnce!b(true);
     static assert(!__traits(compiles, initOnce!c(true))); // TLS
     static assert(!__traits(compiles, initOnce!d(true))); // local variable
+}
+
+// https://github.com/dlang/phobos/issues/9880
+@system unittest
+{
+    import core.atomic : atomicLoad, atomicStore;
+
+    static class C
+    {
+        int i;
+        this(int i) shared { atomicStore(this.i, i); }
+        void opAssign(T)(T) shared { assert(0); }
+    }
+    static shared C c;
+    initOnce!c(new shared C(42));
+    initOnce!c(new shared C(33));
+    assert(atomicLoad(c) !is null);
+    assert(atomicLoad(atomicLoad(c).i) == 42);
+
+    static shared int[] a;
+    initOnce!a(new shared int[](3));
+    assert((*cast(int[]*) &a).length == 3);
+
+    static struct NoCopy { int i; @disable this(this); }
+    static shared NoCopy n;
+    initOnce!n(shared NoCopy(42));
+    assert(atomicLoad(n.i) == 42);
+
+    static shared const int k;
+    static assert(!__traits(compiles, initOnce!k(42)));
+}
+
+// initOnce only calls the opAssign that `var = init` would
+@system unittest
+{
+    import core.atomic : atomicLoad, atomicStore;
+
+    static struct S
+    {
+        int i;
+        void opAssign(S) { assert(0); }
+        void opAssign(shared S s) shared { atomicStore(i, atomicLoad(s.i) + 1); }
+    }
+    static shared S s;
+    initOnce!s(shared S(42));
+    assert(atomicLoad(s.i) == 43);
+
+    static struct Templated
+    {
+        int i;
+        void opAssign(T)(T) shared { assert(0); }
+    }
+    static shared Templated* p;
+    initOnce!p(new shared Templated(42));
+    assert(atomicLoad(p) !is null);
+    assert(atomicLoad(atomicLoad(p).i) == 42);
+
+    static struct Inner
+    {
+        int i;
+        void opAssign(shared Inner) shared { assert(0); }
+    }
+    // Copies the bits, there's no opAssign for an unshared struct
+    static shared Inner i;
+    initOnce!i(shared Inner(42));
+    assert(atomicLoad(i.i) == 42);
+
+    static struct Outer
+    {
+        int extra;
+        Inner inner;
+        alias inner this;
+    }
+    static shared Outer o;
+    initOnce!o(shared Outer(7, shared Inner(42)));
+    assert(atomicLoad(o.extra) == 7);
+    assert(atomicLoad(o.inner.i) == 42);
+
+    // No opAssign accepts a shared struct
+    static struct Unshared { int i; void opAssign(Unshared) {} }
+    static shared Unshared u;
+    static assert(!__traits(compiles, initOnce!u(shared Unshared(42))));
+
+    static struct Dtor { int i; ~this() {} }
+    static shared Dtor d;
+    static assert(!__traits(compiles, initOnce!d(shared Dtor(42))));
 }
 
 // test ability to send shared arrays
