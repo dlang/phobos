@@ -440,7 +440,7 @@ debug(std_regex_test) import std.stdio;
             enum Tests = iota(220, tv.length);
         }
         else
-            enum Tests = chain(iota(0, 30), iota(235, tv.length-5));
+            enum Tests = chain(iota(0, 30), iota(235, tv.length));
         static foreach (v; Tests)
         {{
             enum tvd = tv[v];
