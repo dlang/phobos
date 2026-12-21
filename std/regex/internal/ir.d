@@ -957,14 +957,14 @@ template BackLooper(E)
 // 0-arg template due to https://issues.dlang.org/show_bug.cgi?id=10985
 bool endOfLine()(dchar front, bool seenCr)
 {
-    return ((front == '\n') ^ seenCr) || front == '\r'
+    return (front == '\n' && !seenCr) || front == '\r'
     || front == NEL || front == LS || front == PS;
 }
 
 // 0-arg template due to https://issues.dlang.org/show_bug.cgi?id=10985
 bool startOfLine()(dchar back, bool seenNl)
 {
-    return ((back == '\r') ^ seenNl) || back == '\n'
+    return (back == '\r' && !seenNl) || back == '\n'
     || back == NEL || back == LS || back == PS;
 }
 

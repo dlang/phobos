@@ -434,7 +434,7 @@ final:
                     if (atStart)
                         pc += IRL!(IR.Bol);
                     else if (s.loopBack(index).nextChar(back,bi)
-                        && endOfLine(back, front == '\n'))
+                        && startOfLine(back, front == '\n'))
                     {
                         pc += IRL!(IR.Bol);
                     }
@@ -1379,7 +1379,7 @@ struct CtContext
                     dchar back;
                     DataIndex bi;
                     if (atStart || (s.loopBack(index).nextChar(back,bi)
-                        && endOfLine(back, front == '\n')))
+                        && startOfLine(back, front == '\n')))
                     {
                         debug(std_regex_matcher) writeln("BOL matched");
                         $$
