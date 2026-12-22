@@ -17,7 +17,6 @@
  * $(SCRIPT inhibitQuickIndex = 1;)
  */
 module std.container.array;
-
 import core.exception : RangeError;
 import std.range.primitives;
 import std.traits;
@@ -253,22 +252,24 @@ private struct RangeT(A)
         return typeof(return)(_outer, _a + i, _a + j);
     }
 
-    static if (isMutable!A)
+   static if (isMutable!A)
     {
-        void opSliceAssign(E value)
+        static if (isCopyable!E)
         {
-            assert(_b <= _outer.length,
-                "Attempting to assign using an out of bounds indices on an Array");
-            _outer[_a .. _b] = value;
-        }
+            void opSliceAssign(E value)
+            {
+                assert(_b <= _outer.length,
+                    "Attempting to assign using an out of bounds indices on an Array");
+                _outer[_a .. _b] = value;
+            }
 
-        void opSliceAssign(E value, size_t i, size_t j)
-        {
-            assert(_a + j <= _b,
-                "Attempting to slice assign using an out of bounds indices on an Array");
-            _outer[_a + i .. _a + j] = value;
+            void opSliceAssign(E value, size_t i, size_t j)
+            {
+                assert(_a + j <= _b,
+                    "Attempting to slice assign using an out of bounds indices on an Array");
+                _outer[_a + i .. _a + j] = value;
+            }
         }
-
         void opSliceUnary(string op)()
         if (op == "++" || op == "--")
         {
@@ -581,9 +582,8 @@ if (!is(immutable T == immutable bool))
                 // because that might perform, on each iteration, a now-redundant check of length vs capacity.
                 // Thanks to @dkorpel (https://github.com/dlang/phobos/pull/8162#discussion_r667479090).
 
-                import core.lifetime : emplace;
-                emplace(_data._payload.ptr + _data._payload.length, value);
-
+                import core.lifetime : emplace, move;
+                emplace(_data._payload.ptr + _data._payload.length, move(value));
                 // We increment the length after each iteration (as opposed to adjusting it just once, after the loop)
                 // in order to improve error-safety (in case one of the calls to emplace throws).
                 _data._payload = _data._payload.ptr[0 .. _data._payload.length + 1];
@@ -596,6 +596,7 @@ if (!is(immutable T == immutable bool))
 
     /// ditto
     // needed when T is an array and only one argument is passed
+    import core.lifetime :move;
     this(T single) { __ctor!T(single); }
 
     /**
@@ -819,6 +820,7 @@ if (!is(immutable T == immutable bool))
      *
      * Complexity: $(BIGOH slice.length)
      */
+     static if (isCopyable!T) {
     void opSliceAssign(T value)
     {
         if (!_data.refCountedStore.isInitialized) return;
@@ -832,6 +834,7 @@ if (!is(immutable T == immutable bool))
             _data._payload :
             T[].init;
         slice[i .. j] = value;
+    }
     }
 
     /// ditto
@@ -953,9 +956,10 @@ if (!is(immutable T == immutable bool))
      */
     T removeAny()
     {
-        auto result = back;
-        removeBack();
-        return result;
+    import core.lifetime : move;
+    auto result = move(back);
+    removeBack();
+    return result;
     }
 
     /// ditto
@@ -1183,8 +1187,18 @@ if (!is(immutable T == immutable bool))
         immutable offset1 = r._a;
         immutable offset2 = r._b;
         immutable tailLength = length - offset2;
+      
+       static if (isCopyable!T)
+    {
         // Use copy here, not a[] = b[] because the ranges may overlap
         copy(this[offset2 .. length], this[offset1 .. offset1 + tailLength]);
+    }
+    else
+    {
+        import core.lifetime : move;
+        foreach (i; 0 .. tailLength)
+            this[offset1 + i] = move(this[offset2 + i]);
+    }
         length = offset1 + tailLength;
         return this[length - tailLength .. length];
     }
