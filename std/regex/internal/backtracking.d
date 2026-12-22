@@ -1296,8 +1296,7 @@ struct CtContext
             break;
         case IR.Any:
             code ~= ctSub( `
-                    if (atEnd || (!(re.flags & RegexOption.singleline)
-                                && (front == '\r' || front == '\n')))
+                    if (atEnd)
                         $$
                     $$
                     $$`, bailOut, addr >= 0 ? "next();" :"",nextInstr);
