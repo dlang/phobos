@@ -74,14 +74,14 @@ class FileLogger : Logger
 
         if (createFileNameFolder)
         {
-            auto d = dirName(this.filename);
+            auto d = dirName(fn);
             mkdirRecurse(d);
             assert(exists(d), text("The folder the FileLogger should have",
                                    " created in '", d,"' could not be created."));
         }
 
         // Cast away `shared` when the constructor is inferred shared.
-        () @trusted { (cast() this.file_).open(this.filename, "a"); }();
+        () @trusted { (cast() this.file_).open(fn, "a"); }();
     }
 
     /** A constructor for the `FileLogger` Logger that takes a reference to

@@ -702,7 +702,7 @@ abstract class Logger
     */
     void forwardMsg(ref LogEntry payload) @trusted
     {
-        if (isLoggingEnabled(payload.logLevel, this.logLevel_,
+        if (isLoggingEnabled(payload.logLevel, this.logLevel,
             globalLogLevel))
         {
             this.writeLogMsg(payload);
@@ -750,7 +750,7 @@ abstract class Logger
         {
             synchronized (mutex)
             {
-                if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel))
+                if (isLoggingEnabled(ll, this.logLevel, globalLogLevel))
                 {
                     this.beginLogMsg(file, line, funcName, prettyFuncName,
                         moduleName, ll, thisTid, Clock.currTime, this);
@@ -796,7 +796,7 @@ abstract class Logger
         {
             synchronized (mutex)
             {
-                if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel,
+                if (isLoggingEnabled(ll, this.logLevel, globalLogLevel,
                                      condition))
                 {
                     this.beginLogMsg(file, line, funcName, prettyFuncName,
@@ -846,7 +846,7 @@ abstract class Logger
             {
                 import std.format.write : formattedWrite;
 
-                if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel,
+                if (isLoggingEnabled(ll, this.logLevel, globalLogLevel,
                                      condition))
                 {
                     this.beginLogMsg(file, line, funcName, prettyFuncName,
@@ -893,7 +893,7 @@ abstract class Logger
             {
                 import std.format.write : formattedWrite;
 
-                if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel))
+                if (isLoggingEnabled(ll, this.logLevel, globalLogLevel))
                 {
                     this.beginLogMsg(file, line, funcName, prettyFuncName,
                         moduleName, ll, thisTid, Clock.currTime, this);
@@ -963,7 +963,7 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel, condition))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -987,7 +987,7 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel, condition))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -1031,7 +1031,7 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -1055,7 +1055,7 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -1100,18 +1100,18 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_,
-                globalLogLevel, condition))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1125,17 +1125,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_, globalLogLevel,
-                condition))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1172,17 +1172,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_,
-                globalLogLevel))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1196,16 +1196,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_, globalLogLevel))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, arg);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1245,7 +1246,7 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel, condition))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -1293,7 +1294,7 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            if (isLoggingEnabled(ll, this.logLevel_, globalLogLevel))
+            if (isLoggingEnabled(ll, this.logLevel, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
                     moduleName, ll, thisTid, Clock.currTime, this);
@@ -1342,18 +1343,18 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_, globalLogLevel,
-                condition))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formattedWrite(writer, msg, args);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1388,18 +1389,18 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            if (isLoggingEnabled(this.logLevel_, this.logLevel_,
-                globalLogLevel))
+            const ll = this.logLevel;
+            if (isLoggingEnabled(ll, ll, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, this.logLevel_, thisTid, Clock.currTime, this);
+                    moduleName, ll, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formattedWrite(writer, msg, args);
 
                 this.finishLogMsg();
 
-                if (this.logLevel_ == LogLevel.fatal)
+                if (ll == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1464,12 +1465,13 @@ if (sharedLog !is myLogger)
     sharedLog = new shared myLogger;
 -------------
 */
-@property shared(Logger) sharedLog() @safe
+@property shared(Logger) sharedLog() @trusted
 {
-    // If we have set up our own logger use that
-    if (auto logger = atomicLoad!(MemoryOrder.seq)(stdSharedLogger))
+    // If we have set up our own logger use that. The local is this thread's own
+    // copy of the reference, so it needs no atomic access once loaded.
+    if (auto logger = cast() atomicLoad!(MemoryOrder.seq)(stdSharedLogger))
     {
-        return atomicLoad(logger);
+        return cast(shared) logger;
     }
     else
     {
@@ -1529,9 +1531,10 @@ class StdForwardLogger : Logger
 
     override protected void writeLogMsg(ref LogEntry payload) @trusted
     {
-        synchronized (sharedLog.mutex)
+        auto logger = cast() sharedLog;
+        synchronized (logger.mutex)
         {
-            (cast() sharedLog).forwardMsg(payload);
+            logger.forwardMsg(payload);
         }
     }
 }
@@ -1576,7 +1579,7 @@ else @safe unittest
     sharedLog = new shared RaceLogger;
     scope(exit)
     {
-        sharedLog = oldSharedLog;
+        sharedLog = atomicLoad(oldSharedLog);
     }
     Thread toWaitFor;
     () @trusted { toWaitFor = new Thread(() { log("foo"); }).start(); }();
