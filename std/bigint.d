@@ -2382,6 +2382,16 @@ unittest
     assert(test2 == 125);
 }
 
+// https://github.com/dlang/phobos/issues/11212
+@safe pure unittest
+{
+    // the divisor needs more than one 32-bit word
+    enum a = BigInt("123456789012345678901234567890123456789");
+    enum b = BigInt("98765432109876543210");
+    static assert(a / b == BigInt("1249999988609375000"));
+    static assert(a % b == BigInt("15297067891529706789"));
+}
+
 /**
  * Finds the quotient and remainder for the given dividend and divisor in one operation.
  *
