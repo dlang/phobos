@@ -1174,7 +1174,7 @@ struct CtContext
             }
             else
             {
-                string counter_expr = ctSub("counter % $$", step);
+                string counter_expr = ctSub("counter + $$", step);
                 r ~= ctSub(`
                     else if (counter < $$)
                     {
