@@ -17,6 +17,7 @@
  * $(SCRIPT inhibitQuickIndex = 1;)
  */
 module std.container.array;
+
 import core.exception : RangeError;
 import std.range.primitives;
 import std.traits;
@@ -599,7 +600,7 @@ if (!is(immutable T == immutable bool))
 
     /// ditto
     // needed when T is an array and only one argument is passed
-    import core.lifetime :move;
+    import core.lifetime : move;
     this(T single) { __ctor!T(single); }
 
     /**
@@ -823,7 +824,7 @@ if (!is(immutable T == immutable bool))
      *
      * Complexity: $(BIGOH slice.length)
      */
-     static if (isCopyable!T) {
+    static if (isCopyable!T)
     void opSliceAssign(T value)
     {
         if (!_data.refCountedStore.isInitialized) return;
@@ -837,7 +838,6 @@ if (!is(immutable T == immutable bool))
             _data._payload :
             T[].init;
         slice[i .. j] = value;
-    }
     }
 
     /// ditto
@@ -1191,17 +1191,17 @@ if (!is(immutable T == immutable bool))
         immutable offset2 = r._b;
         immutable tailLength = length - offset2;
       
-       static if (isCopyable!T)
-    {
-        // Use copy here, not a[] = b[] because the ranges may overlap
-        copy(this[offset2 .. length], this[offset1 .. offset1 + tailLength]);
-    }
-    else
-    {
-        import core.lifetime : move;
-        foreach (i; 0 .. tailLength)
-            this[offset1 + i] = move(this[offset2 + i]);
-    }
+        static if (isCopyable!T)
+        {
+            // Use copy here, not a[] = b[] because the ranges may overlap
+            copy(this[offset2 .. length], this[offset1 .. offset1 + tailLength]);
+        }
+        else
+        {
+            import core.lifetime : move;
+            foreach (i; 0 .. tailLength)
+                this[offset1 + i] = move(this[offset2 + i]);
+        }
         length = offset1 + tailLength;
         return this[length - tailLength .. length];
     }
