@@ -3146,6 +3146,211 @@ if (is(Target == enum) && isSomeString!Source && !is(Source == enum))
     assert(parse!(A, string, Yes.doCount)(s3) == tuple(A.member111, 9) && s3 == "1");
 }
 
+// Accumulate a decimal significand in groups of 19 digits. A single
+// group fits in a ulong, so ordinary inputs need no allocation.
+private struct Decimal
+{
+    import core.bitop : bsr;
+    import core.int128 : Cent, add, mul, shl1, shr;
+    import core.math : ldexp;
+    import std.algorithm.comparison : max;
+    import std.bigint : BigInt, divMod;
+
+    enum wordDigits = 19;
+    enum radix = 10UL ^^ wordDigits;
+
+    // Every midpoint has the form m * 2^^k, with at most mant_dig + 1
+    // bits in m. For negative k, its decimal digits come from m * 5^^-k.
+    // One decimal digit per bit of m and per factor of five suffices.
+    enum maxDigits(T) = 2 * T.mant_dig - T.min_exp + 2;
+    ulong first, last;
+    BigInt prefix; // All complete groups before last, once two ulongs no longer suffice.
+    int digits;
+    bool discardedNonzero;
+
+    void appendTailDigit(T)(uint digit, ref long exp)
+    {
+        if (digits == maxDigits!T)
+        {
+            discardedNonzero |= digit != 0;
+            ++exp;
+            return;
+        }
+        if (digits % wordDigits == 0 && digits > wordDigits)
+        {
+            if (digits == 2 * wordDigits)
+                prefix = first;
+            prefix = prefix * radix + last;
+            last = 0;
+        }
+        last = last * 10 + digit;
+        ++digits;
+    }
+
+    private static int log2(const ref BigInt n) @safe pure
+    {
+        const i = n.ulongLength - 1;
+        return cast(int)(64 * i + bsr(n.getDigit(i)));
+    }
+
+    T convert(T)(long exp)
+    {
+        if (!digits)
+            return 0;
+
+        // With k <= 4, dividing an exactly representable integer by 10^^k
+        // leaves a denominator of at most 5^^4 in units of the last place
+        // of T. The distance to a midpoint is at least 1/(2*625) ulp,
+        // greater than the rounding error with 11 extra bits in real.
+        static if (T.mant_dig < 64 && real.mant_dig >= T.mant_dig + 11)
+        {
+            static immutable real[5] divisors = [1, 10, 100, 1_000, 10_000];
+            if (digits <= wordDigits && first < (1UL << T.mant_dig) &&
+                exp >= -4 && exp <= 0)
+                return cast(T)(first / divisors[cast(int) -exp]);
+        }
+
+        // Bound the power before building it, even for inputs like 1e-999999999.
+        if (exp > T.max_10_exp - digits + 1)
+            return T.infinity;
+        if (exp < real.min_10_exp - real.mant_dig - digits)
+            throw new ConvException("Range error");
+
+        static if (T.mant_dig <= 64)
+        {
+            import std.math.traits : isNaN;
+
+            const scale = cast(int) exp + max(0, digits - wordDigits);
+            if (scale >= minPower && scale <= maxPower)
+            {
+                // Extra digits can only put us between first and first + 1
+                // at this scale. If both round alike, they cannot matter.
+                const lower = convertWord!T(first, scale);
+                if (!isNaN(lower) &&
+                    (digits <= wordDigits || lower == convertWord!T(first + 1, scale)))
+                    return lower;
+            }
+        }
+        return convertExact!T(cast(int) exp);
+    }
+
+    // Return NaN if the cached power does not settle the rounding decision.
+    private static T convertWord(T)(ulong word, int exp)
+    {
+        if (exp == 0 && bsr(word) < T.mant_dig)
+            return cast(T) word;
+
+        // Multiply the normalized significand by the leading 128 bits
+        // of 10^^exp. Dropping the low word and truncating the power
+        // each underestimate the product by less than one unit.
+        const power = powerOfTen(exp);
+        const shift = 63 - bsr(word);
+        const x = word << shift;
+        const product = add(mul(x, power.hi), Cent(lo: mul(x, power.lo).hi));
+        const e = power.exponent - shift;
+
+        // Align the binary point between the two words. The product
+        // has 127 or 128 bits, so we shift left by at most one bit.
+        const top = e + 64 + bsr(product.hi);
+        const unit = max(top + 1, T.min_exp) - T.mant_dig;
+        const drop = unit - e - 64;
+        if (drop > 64)
+            return T.nan;
+        const parts = drop < 0 ? shl1(product) : shr(product, drop);
+
+        // The error is now less than four units in the low word.
+        // If it could affect rounding, compare the exact remainder.
+        enum half = 1UL << 63;
+        if (parts.lo <= half - 4 && parts.hi != 0)
+            return ldexp(cast(T) parts.hi, unit);
+        if (parts.lo > half && parts.hi != ulong.max)
+            return ldexp(cast(T)(parts.hi + 1), unit);
+        return T.nan;
+    }
+
+    // With at most 19 digits, an exponent below -342 gives a value below
+    // 1e-324, less than half the smallest positive double.
+    private enum minPower = -342;
+    private enum maxPower = double.max_10_exp;
+    private struct Power
+    {
+        ulong hi, lo;
+        int exponent;
+    }
+
+    private static Power powerOfTen(int exp) @safe pure
+    {
+        // 10^^k = (hi + (lo + tail) / 2^^64) * 2^^exponent, 0 <= tail < 1.
+        static immutable powers = {
+            Power[maxPower - minPower + 1] table;
+            table[-minPower] = Power(1UL << 63, 0, -63);
+            BigInt n = 1;
+            foreach (i; 1 .. 1 - minPower)
+            {
+                n *= 10;
+                const e = log2(n);
+                if (i <= maxPower)
+                {
+                    const f = e >= 127 ? n >> (e - 127) : n << (127 - e);
+                    table[i - minPower] = Power(f.getDigit(1), f.getDigit(0), e - 63);
+                }
+                const f = (BigInt(1) << (128 + e)) / n;
+                table[-i - minPower] = Power(f.getDigit(1), f.getDigit(0), -64 - e);
+            }
+            return table;
+        }();
+        return powers[exp - minPower];
+    }
+
+    private T convertExact(T)(int exp)
+    {
+        BigInt num = digits > 2 * wordDigits ? prefix : BigInt(first);
+        if (digits > wordDigits)
+        {
+            const remaining = (digits - 1) % wordDigits + 1;
+            num = num * (10UL ^^ remaining) + last;
+        }
+
+        BigInt den = 1;
+        if (exp < 0)
+            den = BigInt(10) ^^ -exp;
+        else if (exp > 0)
+            num *= BigInt(10) ^^ exp;
+
+        // Find the binary exponent of num / den. The difference of the two
+        // integer logarithms can overestimate it by one.
+        int e = log2(num) - log2(den);
+        if (e >= 0 ? num < (den << e) : (num << -e) < den)
+            --e;
+
+        // Underflow of real raises a range error.
+        // A value representable in real may still round to zero in T.
+        enum leastBit = real.min_exp - real.mant_dig;
+        if (e < leastBit)
+        {
+            const twice = num << (1 - leastBit);
+            if (twice < den || (twice == den && !discardedNonzero))
+                throw new ConvException("Range error");
+        }
+
+        // Express the ratio in units of the last place of T. Subnormal
+        // numbers have the same spacing as the smallest normal number.
+        const unit = max(e + 1, T.min_exp) - T.mant_dig;
+        if (unit < 0)
+            num <<= -unit;
+        else
+            den <<= unit;
+
+        BigInt q, r;
+        divMod(num, den, q, r);
+        r *= 2;
+        // On a tie, round to even unless discarded digits put us above it.
+        if (r > den || (r == den && (discardedNonzero || (q.getDigit(0) & 1))))
+            ++q;
+        return cast(T) ldexp(cast(real) q, unit);
+    }
+}
+
 /**
  * Parses a floating point number from a character range.
  *
@@ -3186,13 +3391,6 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         static if (isNarrowString!Source)
             source = source[$ - p.length .. $];
     }
-
-    static immutable real[14] negtab =
-        [ 1e-4096L,1e-2048L,1e-1024L,1e-512L,1e-256L,1e-128L,1e-64L,1e-32L,
-                1e-16L,1e-8L,1e-4L,1e-2L,1e-1L,1.0L ];
-    static immutable real[13] postab =
-        [ 1e+4096L,1e+2048L,1e+1024L,1e+512L,1e+256L,1e+128L,1e+64L,1e+32L,
-                1e+16L,1e+8L,1e+4L,1e+2L,1e+1L ];
 
     ConvException bailOut()(string msg = null, string fn = __FILE__, size_t ln = __LINE__)
     {
@@ -3296,28 +3494,16 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         }
     }
 
-    /*
-     * The following algorithm consists of 2 steps:
-     * 1) parseDigits processes the textual input into msdec and possibly
-     *    lsdec/msscale variables, followed by the exponent parser which sets
-     *    exp below.
-     *    Hex: input is 0xaaaaa...p+000... where aaaa is the mantissa in hex
-     *    and 000 is the exponent in decimal format with base 2.
-     *    Decimal: input is 0.00333...p+000... where 0.0033 is the mantissa
-     *    in decimal and 000 is the exponent in decimal format with base 10.
-     * 2) Convert msdec/lsdec and exp into native real format
-     */
-
-    real ldval = 0.0;
+    Decimal dec;
     char dot = 0;                        /* if decimal point has been seen */
-    int exp = 0;
+    long exp = 0;
     ulong msdec = 0, lsdec = 0;
     ulong msscale = 1;
     bool sawDigits;
 
     enum { hex, decimal }
 
-    // sets msdec, lsdec/msscale, and sawDigits by parsing the mantissa digits
+    // Read the mantissa and adjust the exponent for the radix point.
     void parseDigits(alias FloatFormat)()
     {
         static if (FloatFormat == hex)
@@ -3336,8 +3522,6 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         }
         else static if (FloatFormat == decimal)
         {
-            enum uint base = 10;
-            enum ulong msscaleMax = 10_000_000_000_000_000_000UL; // largest power of 10 a ulong holds
             enum ubyte expIter = 1; // iterate the base-10 exponent once for every decimal digit
             alias checkDigit = isDigit;
             alias convertDigit = (int x) => x - '0';
@@ -3356,7 +3540,18 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
 
                 i = convertDigit(i);
 
-                if (msdec < (ulong.max - base)/base)
+                static if (FloatFormat == decimal)
+                {
+                    if (dec.digits < Decimal.wordDigits)
+                    {
+                        dec.first = dec.first * 10 + i;
+                        if (dec.first)
+                            ++dec.digits;
+                    }
+                    else
+                        dec.appendTailDigit!Target(i, exp);
+                }
+                else if (msdec < (ulong.max - base)/base)
                 {
                     // For base 16: Y = ... + y3*16^3 + y2*16^2 + y1*16^1 + y0*16^0
                     msdec = msdec * base + i;
@@ -3439,43 +3634,19 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         enforce(sawDigits, new ConvException("No digits seen."));
     }
 
-    ldval = msdec;
-    if (msscale != 1)               /* if stuff was accumulated in lsdec */
-        ldval = ldval * msscale + lsdec;
+    real ldval;
     if (isHex)
     {
         import core.math : ldexp;
 
+        ldval = msdec;
+        if (msscale != 1)
+            ldval = ldval * msscale + lsdec;
         // Exponent is power of 2, not power of 10
-        ldval = ldexp(ldval,exp);
+        ldval = ldexp(ldval, cast(int) exp);
     }
-    else if (ldval)
-    {
-        uint u = 0;
-        int pow = 4096;
-
-        while (exp > 0)
-        {
-            while (exp >= pow)
-            {
-                ldval *= postab[u];
-                exp -= pow;
-            }
-            pow >>= 1;
-            u++;
-        }
-        while (exp < 0)
-        {
-            while (exp <= -pow)
-            {
-                ldval *= negtab[u];
-                enforce(ldval != 0, new ConvException("Range error"));
-                exp += pow;
-            }
-            pow >>= 1;
-            u++;
-        }
-    }
+    else
+        ldval = dec.convert!(Unqual!Target)(exp);
 
     Target result = cast(Target) (sign ? -ldval : ldval);
 
@@ -3844,6 +4015,34 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         parse!double(s);
     foreach (s; ssKO)
         assertThrown!ConvException(parse!double(s));
+}
+
+@safe pure unittest // https://github.com/dlang/phobos/issues/10425
+{
+    import std.array : replicate;
+    import std.exception : assertThrown;
+
+    assert(to!double("1.448997445238699") == 0x1.72f17f1f49aadp0);
+    assert(to!double("1e126") == 0x1.7a2ecc414a03fp418);
+    assert(to!double("2.887587693708022e+282") == 0x1.3e27c4420bd1fp938);
+
+    // Round ties to even in both directions, including at compile time.
+    enum half = "1.00000000000000011102230246251565404236316680908203125";
+    static assert(to!double(half) == 1);
+    assert(to!double("9007199254740995") == 9007199254740996.0);
+    assert(to!double(half ~ "1") == 0x1.0000000000001p0);
+
+    // A nonzero digit beyond the stored prefix still breaks a tie.
+    enum tail = replicate("0", 200) ~ "1";
+    assert(to!float("1.000000059604644775390625" ~ tail) == 0x1.000002p0f);
+
+    auto s = "-4.940_656_458_412_4654e-324!";
+    const n = s.length;
+    auto r = parse!(double, string, Yes.doCount)(s);
+    assert(r.data == -0x1p-1074 && r.count == n - 1 && s == "!");
+    assert(to!double("1.7976931348623157e308") == double.max);
+    assertThrown!ConvException(to!double("1.7976931348623159e308"));
+    assertThrown!ConvException(to!double("1e-999999999"));
 }
 
 @safe unittest // https://issues.dlang.org/show_bug.cgi?id=22637

@@ -1672,7 +1672,8 @@ void mulInternal(BigDigit[] result, const(BigDigit)[] x, const(BigDigit)[] y)
             return;
         }
 
-        immutable CACHELIMIT = getCacheLimit;
+        // There is no CPU cache to query during compile-time evaluation.
+        immutable CACHELIMIT = __ctfe ? size_t.max : getCacheLimit;
         if (x.length + y.length < CACHELIMIT)
             return mulSimple(result, x, y);
 
@@ -2580,7 +2581,7 @@ void schoolbookDivMod(BigDigit [] quotient, BigDigit [] u, in BigDigit [] v)
         else
         {
             uint ulo = u[j + v.length - 2];
-            version (D_InlineAsm_X86)
+            version (D_InlineAsm_X86) if (!__ctfe)
             {
                 // Note: On DMD, this is only ~10% faster than the non-asm code.
                 uint *p = &u[j + v.length - 1];
@@ -2604,9 +2605,9 @@ div3by2correction:
                     jnc div3by2correction;
 div3by2done:    ;
                 }
+                goto estimateDone;
             }
-            else
-            { // version (InlineAsm)
+            {
                 ulong uu = (cast(ulong)(u[j + v.length]) << 32) | u[j + v.length - 1];
                 immutable bigqhat = uu / vhi;
                 ulong rhat =  uu - bigqhat * vhi;
@@ -2619,8 +2620,9 @@ again:
                     if (!(rhat & 0xFFFF_FFFF_0000_0000L))
                         goto again;
                 }
-            } // version (InlineAsm)
+            }
         }
+estimateDone:
         // Multiply and subtract.
         uint carry = multibyteMulAdd!('-')(u[j .. j + v.length], v, qhat, 0);
 
