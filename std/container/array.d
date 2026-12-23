@@ -584,7 +584,7 @@ if (!is(immutable T == immutable bool))
                 // Thanks to @dkorpel (https://github.com/dlang/phobos/pull/8162#discussion_r667479090).
 
               import core.lifetime : emplace, move;
-             static if (isMutable!(typeof(value)))
+             static if (!isCopyable!T && isMutable!(typeof(value)))
                  emplace(_data._payload.ptr + _data._payload.length, move(value));
              else
                  emplace(_data._payload.ptr + _data._payload.length, value);
