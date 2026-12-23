@@ -582,8 +582,11 @@ if (!is(immutable T == immutable bool))
                 // because that might perform, on each iteration, a now-redundant check of length vs capacity.
                 // Thanks to @dkorpel (https://github.com/dlang/phobos/pull/8162#discussion_r667479090).
 
-                import core.lifetime : emplace, move;
-                emplace(_data._payload.ptr + _data._payload.length, move(value));
+              import core.lifetime : emplace, move;
+             static if (isMutable!(typeof(value)))
+                 emplace(_data._payload.ptr + _data._payload.length, move(value));
+             else
+                 emplace(_data._payload.ptr + _data._payload.length, value);
                 // We increment the length after each iteration (as opposed to adjusting it just once, after the loop)
                 // in order to improve error-safety (in case one of the calls to emplace throws).
                 _data._payload = _data._payload.ptr[0 .. _data._payload.length + 1];
