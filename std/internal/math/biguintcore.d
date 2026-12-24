@@ -1672,7 +1672,6 @@ void mulInternal(BigDigit[] result, const(BigDigit)[] x, const(BigDigit)[] y)
             return;
         }
 
-        // There is no CPU cache to query during compile-time evaluation.
         immutable CACHELIMIT = __ctfe ? size_t.max : getCacheLimit;
         if (x.length + y.length < CACHELIMIT)
             return mulSimple(result, x, y);
