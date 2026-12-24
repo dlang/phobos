@@ -3148,7 +3148,7 @@ if (is(Target == enum) && isSomeString!Source && !is(Source == enum))
 
 // Accumulate a decimal significand in groups of 19 digits. A single
 // group fits in a ulong, so ordinary inputs need no allocation.
-private struct Decimal
+private struct Decimal()
 {
     import core.bitop : bsr;
     import core.int128 : Cent, add, mul, shl1, shr;
@@ -3494,7 +3494,7 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
         }
     }
 
-    Decimal dec;
+    Decimal!() dec;
     char dot = 0;                        /* if decimal point has been seen */
     long exp = 0;
     ulong msdec = 0, lsdec = 0;
@@ -3542,7 +3542,7 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
 
                 static if (FloatFormat == decimal)
                 {
-                    if (dec.digits < Decimal.wordDigits)
+                    if (dec.digits < dec.wordDigits)
                     {
                         dec.first = dec.first * 10 + i;
                         if (dec.first)
@@ -3551,19 +3551,22 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
                     else
                         dec.appendTailDigit!Target(i, exp);
                 }
-                else if (msdec < (ulong.max - base)/base)
-                {
-                    // For base 16: Y = ... + y3*16^3 + y2*16^2 + y1*16^1 + y0*16^0
-                    msdec = msdec * base + i;
-                }
-                else if (msscale < msscaleMax)
-                {
-                    lsdec = lsdec * base + i;
-                    msscale *= base;
-                }
                 else
                 {
-                    exp += expIter;
+                    if (msdec < (ulong.max - base)/base)
+                    {
+                        // For base 16: Y = ... + y3*16^3 + y2*16^2 + y1*16^1 + y0*16^0
+                        msdec = msdec * base + i;
+                    }
+                    else if (msscale < msscaleMax)
+                    {
+                        lsdec = lsdec * base + i;
+                        msscale *= base;
+                    }
+                    else
+                    {
+                        exp += expIter;
+                    }
                 }
                 exp -= dot;
                 static if (doCount) ++count;
