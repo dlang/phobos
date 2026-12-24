@@ -1190,7 +1190,7 @@ if (!is(immutable T == immutable bool))
         immutable offset1 = r._a;
         immutable offset2 = r._b;
         immutable tailLength = length - offset2;
-      
+
         static if (isCopyable!T)
         {
             // Use copy here, not a[] = b[] because the ranges may overlap
