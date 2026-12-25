@@ -1672,6 +1672,9 @@ void mulInternal(BigDigit[] result, const(BigDigit)[] x, const(BigDigit)[] y)
             return;
         }
 
+        if (__ctfe)
+            return mulSimple(result, x, y);
+
         immutable CACHELIMIT = getCacheLimit;
         if (x.length + y.length < CACHELIMIT)
             return mulSimple(result, x, y);
