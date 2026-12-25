@@ -600,7 +600,6 @@ if (!is(immutable T == immutable bool))
 
     /// ditto
     // needed when T is an array and only one argument is passed
-    import core.lifetime : move;
     this(T single) { __ctor!T(single); }
 
     /**
