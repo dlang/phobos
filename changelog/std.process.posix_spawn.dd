@@ -1,0 +1,11 @@
+`std.process` uses `posix_spawn` on Linux/glibc
+
+On Linux with glibc 2.34 or later, $(REF spawnProcess, std,process) and
+functions such as $(REF pipeProcess, std,process) and $(REF execute, std,process)
+use `posix_spawn` when the requested setup can be expressed with file
+actions. Calls that use pre-exec hooks, request detachment, or need descriptor
+or working-directory handling specific to the fork implementation still use
+`fork`. Calls using `posix_spawn` skip registered `pthread_atfork` handlers.
+
+With 4 GiB of touched parent memory, median spawn-and-wait time fell
+from 397.921 ms to 1.328 ms per call on the measured host.
