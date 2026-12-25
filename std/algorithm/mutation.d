@@ -374,6 +374,9 @@ if (isInputRange!SourceRange && isOutputRange!(TargetRange, ElementType!SourceRa
         assert(tlen >= slen,
                 "Cannot copy a source range into a smaller target range.");
 
+        if (slen == 0) // null arrays have no pointer to compare in CTFE
+            return target;
+
         immutable overlaps = () @trusted {
             return source.ptr < target.ptr + tlen &&
                 target.ptr < source.ptr + slen; }();
@@ -495,6 +498,13 @@ $(LINK2 http://en.cppreference.com/w/cpp/algorithm/copy_backward, STL's `copy_ba
 {
     enum c = copy([1,2,3], [4,5,6,7]);
     assert(c == [7]);
+}
+
+// https://github.com/dlang/phobos/issues/11218
+@safe unittest
+{
+    enum c = copy((int[]).init, [4,5]);
+    assert(c == [4,5]);
 }
 
 
