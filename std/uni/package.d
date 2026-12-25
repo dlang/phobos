@@ -6312,6 +6312,18 @@ struct UnicodeSetParser(Range)
                 set |= ch;
         }
 
+        void addRangeWithFlags(ref CodepointSet set, uint first, uint last)
+        {
+            set.add(first, last + 1);
+            if (casefold_)
+            {
+                foreach (ch; first .. last + 1)
+                    foreach (v; simpleCaseFoldings(ch))
+                        if (v < first || v > last)
+                            set |= v;
+            }
+        }
+
         static Operator twinSymbolOperator(dchar symbol)
         {
             switch (symbol)
@@ -6373,7 +6385,7 @@ struct UnicodeSetParser(Range)
                     state = State.CharDash;
                     break;
                 case '\\':
-                    set |= last;
+                    addWithFlags(set, last);
                     state = State.Escape;
                     break;
                 case '[':
@@ -6508,13 +6520,7 @@ struct UnicodeSetParser(Range)
                     break;
                 default:
                     enforce(last <= front, "inverted range");
-                    if (casefold_)
-                    {
-                        for (uint ch = last; ch <= front; ch++)
-                            addWithFlags(set, ch);
-                    }
-                    else
-                        set.add(last, front + 1);
+                    addRangeWithFlags(set, last, front);
                     state = State.Start;
                 }
                 break;
@@ -6551,21 +6557,21 @@ struct UnicodeSetParser(Range)
                     popFront();
                     end = parseUniHex(this, 2);
                     enforce(last <= end,"inverted range");
-                    set.add(last, end + 1);
+                    addRangeWithFlags(set, last, end);
                     state = State.Start;
                     continue L_CharTermLoop;
                 case 'u':
                     popFront();
                     end = parseUniHex(this, 4);
                     enforce(last <= end,"inverted range");
-                    set.add(last, end + 1);
+                    addRangeWithFlags(set, last, end);
                     state = State.Start;
                     continue L_CharTermLoop;
                 case 'U':
                     popFront();
                     end = parseUniHex(this, 8);
                     enforce(last <= end,"inverted range");
-                    set.add(last, end + 1);
+                    addRangeWithFlags(set, last, end);
                     state = State.Start;
                     continue L_CharTermLoop;
                 default:
@@ -6582,7 +6588,7 @@ struct UnicodeSetParser(Range)
                         enforce(false, "no matching ']' found while parsing character class");
                 }
                 enforce(last <= end,"inverted range");
-                set.add(last, end + 1);
+                addRangeWithFlags(set, last, end);
                 state = State.Start;
                 break;
             }
@@ -8400,10 +8406,11 @@ package(std) auto simpleCaseFoldings(dchar ch) @safe
     static struct Range
     {
     @safe pure nothrow:
+        enum dchar none = cast(dchar) uint.max;
         uint idx; //if == uint.max, then read c.
         union
         {
-            dchar c; // == 0 - empty range
+            dchar c; // == none - empty range
             uint len;
         }
         @property bool isSmall() const { return idx == uint.max; }
@@ -8435,7 +8442,7 @@ package(std) auto simpleCaseFoldings(dchar ch) @safe
         {
             if (isSmall)
             {
-                return c == 0;
+                return c == none;
             }
             return len == 0;
         }
@@ -8444,7 +8451,7 @@ package(std) auto simpleCaseFoldings(dchar ch) @safe
         {
             if (isSmall)
             {
-                return c == 0 ? 0 : 1;
+                return c == none ? 0 : 1;
             }
             return len;
         }
@@ -8452,7 +8459,7 @@ package(std) auto simpleCaseFoldings(dchar ch) @safe
         void popFront()
         {
             if (isSmall)
-                c = 0;
+                c = none;
             else
             {
                 idx++;

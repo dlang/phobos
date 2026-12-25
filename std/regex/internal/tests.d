@@ -348,6 +348,11 @@ debug(std_regex_test) import std.stdio;
         TestVectors(    `(?<=b(?<!ab)).`,   "abbx",  "y",  "$&", "x"),
         TestVectors(    `(?<=\.|[!?]+)X`,   "Hey?!X", "y", "$&", "X"),
         TestVectors(    `(?<=\.|[!?]+)a{3}`,   ".Nope.aaaX", "y", "$&", "aaa"),
+//casefold with escapes in a character class
+        TestVectors(   `[a\d]+`,         "A1",     "y",   "$&", "A1",  "i"),
+        TestVectors(   `[\x00a]+`,       "\x00A",  "y",   "$&", "\x00A", "i"),
+        TestVectors(   `[a-\x63]+`,      "ABC",    "y",   "$&", "ABC", "i"),
+        TestVectors(   `[\u0430-\u044F]+`, "ЖЗ",  "y",   "$&", "ЖЗ",  "i"),
 //mixed lookaround
         TestVectors(   `a(?<=a(?=b))b`,    "ab", "y",      "$&", "ab"),
         TestVectors(   `a(?<=a(?!b))c`,    "ac", "y",      "$&", "ac"),
