@@ -52,7 +52,7 @@ private mixin template AscendingPageAllocatorImpl(bool isShared)
     {
         if (!data)
             return Ternary.no;
-        return Ternary(buf.ptr >= data && buf.ptr < buf.ptr + numPages * pageSize);
+        return Ternary(buf.ptr >= data && buf.ptr < data + numPages * pageSize);
     }
 
     bool deallocateAll() nothrow @nogc
@@ -712,6 +712,29 @@ version (StdUnittest)
 
     testAlloc(a);
     testAlloc(aa);
+}
+
+// https://github.com/dlang/phobos/issues/11146
+@system @nogc nothrow unittest
+{
+    static void testOwns(Allocator)(ref Allocator a) @nogc nothrow
+    {
+        import std.typecons : Ternary;
+
+        void[] b = a.allocate(1);
+        assert(a.owns(b) == Ternary.yes);
+
+        // the first address past the reserved range is not ours
+        auto end = cast(void*) a.data + 2 * pageSize;
+        assert(a.owns((end - 1)[0 .. 1]) == Ternary.yes);
+        assert(a.owns(end[0 .. 1]) == Ternary.no);
+    }
+
+    AscendingPageAllocator a = AscendingPageAllocator(2 * pageSize);
+    shared SharedAscendingPageAllocator aa = SharedAscendingPageAllocator(2 * pageSize);
+
+    testOwns(a);
+    testOwns(aa);
 }
 
 @system @nogc nothrow unittest
