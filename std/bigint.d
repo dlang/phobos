@@ -1820,6 +1820,13 @@ unittest
     assert(BigInt(-1) * (BigInt(1) << 64) + ulong.max == BigInt(-1));
 }
 
+@safe pure unittest
+{
+    enum a = BigInt(1) << 32;
+    enum b = a + 1;
+    static assert(a * b == b << 32);
+}
+
 @safe unittest // Minimum signed value bug tests.
 {
     assert(BigInt("-0x8000000000000000") == BigInt(long.min));
