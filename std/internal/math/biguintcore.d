@@ -2584,32 +2584,40 @@ void schoolbookDivMod(BigDigit [] quotient, BigDigit [] u, in BigDigit [] v)
         {
             uint ulo = u[j + v.length - 2];
             version (D_InlineAsm_X86)
+                enum haveAsm = true;
+            else
+                enum haveAsm = false;
+            // asm cannot be interpreted at compile time
+            if (haveAsm && !__ctfe)
             {
-                // Note: On DMD, this is only ~10% faster than the non-asm code.
-                uint *p = &u[j + v.length - 1];
-                asm pure nothrow @trusted
+                version (D_InlineAsm_X86)
                 {
-                    mov EAX, p;
-                    mov EDX, [EAX+4];
-                    mov EAX, [EAX];
-                    div dword ptr [vhi];
-                    mov qhat, EAX;
-                    mov ECX, EDX;
+                    // Note: On DMD, this is only ~10% faster than the non-asm code.
+                    uint *p = &u[j + v.length - 1];
+                    asm pure nothrow @trusted
+                    {
+                        mov EAX, p;
+                        mov EDX, [EAX+4];
+                        mov EAX, [EAX];
+                        div dword ptr [vhi];
+                        mov qhat, EAX;
+                        mov ECX, EDX;
 div3by2correction:
-                    mul dword ptr [vlo]; // EDX:EAX = qhat * vlo
-                    sub EAX, ulo;
-                    sbb EDX, ECX;
-                    jbe div3by2done;
-                    mov EAX, qhat;
-                    dec EAX;
-                    mov qhat, EAX;
-                    add ECX, dword ptr [vhi];
-                    jnc div3by2correction;
+                        mul dword ptr [vlo]; // EDX:EAX = qhat * vlo
+                        sub EAX, ulo;
+                        sbb EDX, ECX;
+                        jbe div3by2done;
+                        mov EAX, qhat;
+                        dec EAX;
+                        mov qhat, EAX;
+                        add ECX, dword ptr [vhi];
+                        jnc div3by2correction;
 div3by2done:    ;
+                    }
                 }
             }
             else
-            { // version (InlineAsm)
+            {
                 ulong uu = (cast(ulong)(u[j + v.length]) << 32) | u[j + v.length - 1];
                 immutable bigqhat = uu / vhi;
                 ulong rhat =  uu - bigqhat * vhi;
@@ -2622,7 +2630,7 @@ again:
                     if (!(rhat & 0xFFFF_FFFF_0000_0000L))
                         goto again;
                 }
-            } // version (InlineAsm)
+            }
         }
         // Multiply and subtract.
         uint carry = multibyteMulAdd!('-')(u[j .. j + v.length], v, qhat, 0);
