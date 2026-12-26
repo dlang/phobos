@@ -3313,6 +3313,7 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
     int exp = 0;
     ulong msdec = 0, lsdec = 0;
     ulong msscale = 1;
+    bool inexact;                        /* if a nonzero digit was dropped */
     bool sawDigits;
 
     enum { hex, decimal }
@@ -3369,6 +3370,7 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
                 else
                 {
                     exp += expIter;
+                    inexact |= i != 0;
                 }
                 exp -= dot;
                 static if (doCount) ++count;
@@ -3442,12 +3444,32 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
     ldval = msdec;
     if (msscale != 1)               /* if stuff was accumulated in lsdec */
         ldval = ldval * msscale + lsdec;
-    if (isHex)
+    if (isHex && ldval)
     {
+        import core.bitop : bsr;
         import core.math : ldexp;
+        import std.algorithm.comparison : max, min;
+        import std.int128 : Int128;
+
+        // Digits are only dropped after at least 120 bits, more than any
+        // Target holds, so the lowest bit can stand for all of them.
+        const scale = bsr(msscale);
+        auto mantissa = (Int128(msdec) << scale) | (lsdec | inexact);
+
+        // Round only once, to the precision of Target. The number of bits
+        // to remove is larger if the result is subnormal.
+        const long top = long(exp) + bsr(msdec) + 1 + scale;
+        const drop = cast(int) min(max(top, Target.min_exp) - Target.mant_dig - exp, 126);
+        if (drop > 0)
+        {
+            // Ties go to even
+            const odd = (mantissa >> drop) & 1;
+            mantissa = (mantissa + (Int128(1L) << (drop - 1)) - 1 + odd) >> drop;
+            exp += drop;
+        }
 
         // Exponent is power of 2, not power of 10
-        ldval = ldexp(ldval,exp);
+        ldval = ldexp(cast(real) mantissa, exp);
     }
     else if (ldval)
     {
@@ -3854,6 +3876,28 @@ if (isFloatingPoint!Target && !is(Target == enum) &&
     ~ "9999999320135273486741354354731567431324134999999999999999999999999999999999999999999999135411.9";
     assertThrown!ConvException(parse!double(src));
     static if (real.max_10_exp > 310) assertNotThrown!ConvException(parse!real(src));
+}
+
+@safe pure unittest // https://github.com/dlang/phobos/issues/11213
+{
+    import std.exception : assertThrown;
+
+    // Slightly above the midpoint of two adjacent values
+    assert(to!double("0x1.00000000000008001p0") == 0x1.0000000000001p0);
+    assert(to!double("0x1.00000000000008000000000000000000000001p0") == 0x1.0000000000001p0);
+    assert(to!float("0x1.000001000000000001p0") == 0x1.000002p0f);
+    static if (real.mant_dig == 64)
+        assert(to!real("0x1.00000000000000010000000000000000000000001p0") == 0x1.0000000000000002p0L);
+
+    // Exactly at the midpoint
+    assert(to!double("0x1.00000000000008p0") == 1.0);
+    assert(to!double("0x1.00000000000018p0") == 0x1.0000000000002p0);
+
+    // Largest and smallest values
+    assert(to!double("0x1.fffffffffffff7ffffffp1023") == double.max);
+    assertThrown!ConvException(to!double("0x1.fffffffffffff8p1023"));
+    assert(to!double("0x1.0000000000000000001p-1075") == 0x1p-1074);
+    assert(to!double("0x1p-1075") == 0);
 }
 
 /**
