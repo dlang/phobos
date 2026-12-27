@@ -88,6 +88,7 @@
               $(LREF hasComplexAssignment)
               $(LREF hasComplexCopying)
               $(LREF hasComplexDestruction)
+              $(LREF hasCustomInit)
               $(LREF hasIndirections)
     ))
     $(TR $(TD General Types) $(TD
@@ -5744,6 +5745,175 @@ template hasComplexDestruction(T)
 
         static struct S2 { S[42] s; }
         static assert( hasComplexDestruction!S2);
+    }
+}
+
+/++
+    Whether the given type has defined a custom $(D init) value.
+
+    No user-defined should $(I ever) do this, but it's unfortunately currently
+    legal, and when it does happen, it can cause subtle bugs for any code which
+    explicitly uses a type's $(D init) value.
+
+    This trait exists both as documentation for how to correctly test for a
+    type which does this (since the correct solution is not at all obvious) as
+    well as a way for traits to add checks against it for when that check is
+    desirable (though there will be fewer template instantiations if the check
+    is written directly in a template which needs it, so it's arguably better to
+    just copy the implementation). However, most code shouldn't need it.
+  +/
+enum hasCustomInit(T) = __traits(compiles, __traits(identifier, T.init));
+
+///
+@safe unittest
+{
+    static struct Good
+    {
+        int i;
+    }
+    static assert(!hasCustomInit!Good);
+
+    static struct Bad
+    {
+        void init();
+    }
+    static assert( hasCustomInit!Bad);
+}
+
+// tests with types which aren't user-defined
+@safe unittest
+{
+    static assert(!hasCustomInit!void);
+    static assert(!hasCustomInit!int);
+    static assert(!hasCustomInit!bool);
+    static assert(!hasCustomInit!double);
+    static assert(!hasCustomInit!string);
+    static assert(!hasCustomInit!(int[]));
+
+    static void func() {}
+    void init() {};
+
+    static assert(!hasCustomInit!(typeof(func)));
+    static assert(!hasCustomInit!(typeof(init)));
+}
+
+// tests with structs
+@safe unittest
+{
+    {
+        static struct S {}
+        static assert(!hasCustomInit!S);
+    }
+    {
+        static struct S { int i; }
+        static assert(!hasCustomInit!S);
+    }
+
+    {
+        static struct S { int init; }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { static int init; }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { enum S init = S(42); int i; }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { void init() {} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { static void init() {} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { S init() { return this;} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { static S init() { S s; return s;} }
+        static assert( hasCustomInit!S);
+        static assert(!hasCustomInit!(S[]));
+    }
+    {
+        static struct S { @property S init() { return this;} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { static @property S init() { S s; return s;} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { @property void init(S) {} }
+        static assert( hasCustomInit!S);
+    }
+    {
+        static struct S { static @property void init(S) {} }
+        static assert( hasCustomInit!S);
+    }
+}
+
+// tests with classes
+@safe unittest
+{
+    {
+        static class C {}
+        static assert(!hasCustomInit!C);
+    }
+    {
+        static class C { int i; }
+        static assert(!hasCustomInit!C);
+    }
+
+    {
+        static class C { int init; }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { static int init; }
+        static assert( hasCustomInit!C);
+    }
+    {
+        // It's not legal to have an enum of a class type, which is why this
+        // test uses int.
+        static class C { enum int init = 0; }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { void init() {} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { static void init() {} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { C init() { return this;} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { static C init() { return new C;} }
+        static assert( hasCustomInit!C);
+        static assert(!hasCustomInit!(C[]));
+    }
+    {
+        static class C { @property C init() { return this;} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { static @property C init() { return new C;} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { @property void init(C) {} }
+        static assert( hasCustomInit!C);
+    }
+    {
+        static class C { static @property void init(C) {} }
+        static assert( hasCustomInit!C);
     }
 }
 
