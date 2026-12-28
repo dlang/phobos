@@ -1470,10 +1470,14 @@ class MonotonicUUIDsFactoryImpl(bool autostartDisabledForTesting)
 
     private long peekMono() shared
     {
+        import core.atomic : atomicLoad, MemoryOrder;
+
+        // only written by the constructor
+        const ticks = atomicLoad!(MemoryOrder.raw)(initialTicks);
         static if (autostartDisabledForTesting)
-            return initialTicks;
+            return ticks;
         else
-            return initialTicks + MonoTime.currTime.ticks;
+            return ticks + MonoTime.currTime.ticks;
     }
 
     /**
@@ -1581,9 +1585,9 @@ class MonotonicUUIDsFactoryImpl(bool autostartDisabledForTesting)
     // 0.3 usecs, but Method 3 precision is only 0.25 of usec,
     // thus, expected value is 2
     d += dur!"hnsecs"(3);
-    f = new shared MonotonicUUIDsFactoryImpl!true(d);
+    auto f2 = new shared MonotonicUUIDsFactoryImpl!true(d);
 
-    const u2 = f.createUUIDv7_method3();
+    const u2 = f2.createUUIDv7_method3();
     const uuidv7_milli_2 = u2.v7Timestamp;
     assert(uuidv7_milli_1 == uuidv7_milli_2);
 
