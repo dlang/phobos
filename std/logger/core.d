@@ -1100,18 +1100,18 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1125,17 +1125,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1172,17 +1172,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, args);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1196,17 +1196,17 @@ abstract class Logger
     {
         synchronized (mutex)
         {
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
                 auto writer = MsgRange(this);
                 formatString(writer, arg);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1343,18 +1343,18 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel, condition))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel, condition))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formattedWrite(writer, msg, args);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
@@ -1389,18 +1389,18 @@ abstract class Logger
         {
             import std.format.write : formattedWrite;
 
-            const ll = this.logLevel;
-            if (isLoggingEnabled(ll, ll, globalLogLevel))
+            const level = this.logLevel;
+            if (isLoggingEnabled(level, level, globalLogLevel))
             {
                 this.beginLogMsg(file, line, funcName, prettyFuncName,
-                    moduleName, ll, thisTid, Clock.currTime, this);
+                    moduleName, level, thisTid, Clock.currTime, this);
 
                 auto writer = MsgRange(this);
                 formattedWrite(writer, msg, args);
 
                 this.finishLogMsg();
 
-                if (ll == LogLevel.fatal)
+                if (level == LogLevel.fatal)
                     this.fatalHandler_();
             }
         }
