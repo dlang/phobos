@@ -139,17 +139,14 @@ $(BOOKTABLE ,
         $(TD Interface to libcurl C library.)
     )
     $(TR
-        $(TDNW $(MREF etc,c,odbc,sql))
+        $(TDNW
+            $(MREF etc,c,odbc)$(BR)
+            $(MREF etc,c,odbc,sql)$(BR)
+            $(MREF etc,c,odbc,sqlext)$(BR)
+            $(MREF etc,c,odbc,sqltypes)$(BR)
+            $(MREF etc,c,odbc,sqlucode)$(BR)
+        )
         $(TD Interface to ODBC C library.)
-    )
-    $(TR
-        $(TDNW $(MREF etc,c,odbc,sqlext))
-    )
-    $(TR
-        $(TDNW $(MREF etc,c,odbc,sqltypes))
-    )
-    $(TR
-        $(TDNW $(MREF etc,c,odbc,sqlucode))
     )
     $(TR
         $(TDNW $(MREF etc,c,sqlite3))
