@@ -1,0 +1,8 @@
+`std.logger` now compiles with `-preview=nosharedaccess` and fixes a `sharedLog` race
+
+$(REF StdForwardLogger, std, logger, core) now loads $(REF sharedLog, std, logger, core)
+once before locking its mutex and forwarding the message, preventing a race when another
+thread replaces `sharedLog` concurrently.
+
+$(REF Logger, std, logger, core) and $(REF FileLogger, std, logger, filelogger) now avoid
+direct accesses to `shared` fields so `std.logger` compiles under `-preview=nosharedaccess`.
