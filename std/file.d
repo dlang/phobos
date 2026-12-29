@@ -198,7 +198,8 @@ class FileException : Exception
     }
 
     /++
-        Constructor which takes the error number ($(LUCKY GetLastError)
+        Constructor which takes the error number
+        ($(HTTPS learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-getlasterror, GetLastError)
         in Windows, $(D_PARAM errno) in POSIX).
 
         Params:

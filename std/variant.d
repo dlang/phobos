@@ -1770,9 +1770,10 @@ template Algebraic(T...)
 /**
 $(H4 Self-Referential Types)
 
-A useful and popular use of algebraic data structures is for defining $(LUCKY
-self-referential data structures), i.e. structures that embed references to
-values of their own type within.
+A useful and popular use of algebraic data structures is for defining
+$(HTTPS www.geeksforgeeks.org/dsa/self-referential-structures/,
+self-referential data structures),
+i.e. structures that embed references to values of their own type within.
 
 This is achieved with `Algebraic` by using `This` as a placeholder whenever a
 reference to the type being defined is needed. The `Algebraic` instantiation

@@ -10228,10 +10228,10 @@ out the full type while specifying the affirmative or negative options.
 
 Passing categorical data by means of unstructured `bool`
 parameters is classified under "simple-data coupling" by Steve
-McConnell in the $(LUCKY Code Complete) book, along with three other
-kinds of coupling. The author argues citing several studies that
-coupling has a negative effect on code quality. `Flag` offers a
-simple structuring method for passing yes/no flags to APIs.
+McConnell in the $(HTTPS en.wikipedia.org/wiki/Code_Complete, Code Complete)
+book, along with three other kinds of coupling. The author argues
+citing several studies that coupling has a negative effect on code quality.
+`Flag` offers a simple structuring method for passing yes/no flags to APIs.
  */
 template Flag(string name) {
     ///

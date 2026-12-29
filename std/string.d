@@ -6429,7 +6429,7 @@ if (isSomeString!S ||
  *
  * See_Also:
  *  $(LINK2 http://en.wikipedia.org/wiki/Soundex, Wikipedia),
- *  $(LUCKY The Soundex Indexing System)
+ *  $(HTTPS www.archives.gov/research/census/soundex, The Soundex Indexing System)
  *  $(LREF soundex)
  *
  * Note:
