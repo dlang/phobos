@@ -1011,22 +1011,30 @@ template Base64Impl(char Map62th, char Map63th, char Padding = '=')
         auto      srcptr = source.ptr;
         auto      bufptr = buffer.ptr;
 
-        foreach (Unused; 0 .. blocks)
+        foreach (i; 0 .. blocks)
         {
             immutable v1 = decodeChar(*srcptr++);
             immutable v2 = decodeChar(*srcptr++);
+            enforce(v1 != -1 && v2 != -1, new Base64Exception("Invalid padding"));
 
             *bufptr++ = cast(ubyte)(v1 << 2 | v2 >> 4);
 
             immutable v3 = decodeChar(*srcptr++);
             if (v3 == -1)
+            {
+                enforce(decodeChar(*srcptr) == -1 && i + 1 == blocks,
+                        new Base64Exception("Invalid padding"));
                 break;
+            }
 
             *bufptr++ = cast(ubyte)((v2 << 4 | v3 >> 2) & 0xff);
 
             immutable v4 = decodeChar(*srcptr++);
             if (v4 == -1)
+            {
+                enforce(i + 1 == blocks, new Base64Exception("Invalid padding"));
                 break;
+            }
 
             *bufptr++ = cast(ubyte)((v3 << 6 | v4) & 0xff);
         }
@@ -1091,23 +1099,32 @@ template Base64Impl(char Map62th, char Map63th, char Padding = '=')
         immutable blocks = srcLen / 4;
         auto      bufptr = buffer.ptr;
 
-        foreach (Unused; 0 .. blocks)
+        foreach (i; 0 .. blocks)
         {
             immutable v1 = decodeChar(source.front); source.popFront();
             immutable v2 = decodeChar(source.front); source.popFront();
+            enforce(v1 != -1 && v2 != -1, new Base64Exception("Invalid padding"));
 
             *bufptr++ = cast(ubyte)(v1 << 2 | v2 >> 4);
 
             immutable v3 = decodeChar(source.front);
             if (v3 == -1)
+            {
+                source.popFront();
+                enforce(decodeChar(source.front) == -1 && i + 1 == blocks,
+                        new Base64Exception("Invalid padding"));
                 break;
+            }
 
             *bufptr++ = cast(ubyte)((v2 << 4 | v3 >> 2) & 0xff);
             source.popFront();
 
             immutable v4 = decodeChar(source.front);
             if (v4 == -1)
+            {
+                enforce(i + 1 == blocks, new Base64Exception("Invalid padding"));
                 break;
+            }
 
             *bufptr++ = cast(ubyte)((v3 << 6 | v4) & 0xff);
             source.popFront();
@@ -1183,24 +1200,32 @@ template Base64Impl(char Map62th, char Map63th, char Padding = '=')
         auto      srcptr = source.ptr;
         size_t    pcount;
 
-        foreach (Unused; 0 .. blocks)
+        foreach (i; 0 .. blocks)
         {
             immutable v1 = decodeChar(*srcptr++);
             immutable v2 = decodeChar(*srcptr++);
+            enforce(v1 != -1 && v2 != -1, new Base64Exception("Invalid padding"));
 
             put(range, cast(ubyte)(v1 << 2 | v2 >> 4));
             pcount++;
 
             immutable v3 = decodeChar(*srcptr++);
             if (v3 == -1)
+            {
+                enforce(decodeChar(*srcptr) == -1 && i + 1 == blocks,
+                        new Base64Exception("Invalid padding"));
                 break;
+            }
 
             put(range, cast(ubyte)((v2 << 4 | v3 >> 2) & 0xff));
             pcount++;
 
             immutable v4 = decodeChar(*srcptr++);
             if (v4 == -1)
+            {
+                enforce(i + 1 == blocks, new Base64Exception("Invalid padding"));
                 break;
+            }
 
             put(range, cast(ubyte)((v3 << 6 | v4) & 0xff));
             pcount++;
@@ -1271,17 +1296,23 @@ template Base64Impl(char Map62th, char Map63th, char Padding = '=')
         immutable blocks = srcLen / 4;
         size_t    pcount;
 
-        foreach (Unused; 0 .. blocks)
+        foreach (i; 0 .. blocks)
         {
             immutable v1 = decodeChar(source.front); source.popFront();
             immutable v2 = decodeChar(source.front); source.popFront();
+            enforce(v1 != -1 && v2 != -1, new Base64Exception("Invalid padding"));
 
             put(range, cast(ubyte)(v1 << 2 | v2 >> 4));
             pcount++;
 
             immutable v3 = decodeChar(source.front);
             if (v3 == -1)
+            {
+                source.popFront();
+                enforce(decodeChar(source.front) == -1 && i + 1 == blocks,
+                        new Base64Exception("Invalid padding"));
                 break;
+            }
 
             put(range, cast(ubyte)((v2 << 4 | v3 >> 2) & 0xff));
             source.popFront();
@@ -1289,7 +1320,10 @@ template Base64Impl(char Map62th, char Map63th, char Padding = '=')
 
             immutable v4 = decodeChar(source.front);
             if (v4 == -1)
+            {
+                enforce(i + 1 == blocks, new Base64Exception("Invalid padding"));
                 break;
+            }
 
             put(range, cast(ubyte)((v3 << 6 | v4) & 0xff));
             source.popFront();
@@ -2199,4 +2233,37 @@ class Base64Exception : Exception
 
     char[][] t2 = [[ 'e', 'y', '0' ], ['=', '=']];
     assertThrown!Base64Exception(Base64.decoder(t2));
+}
+
+// Padding characters are only valid at the end of the last block
+@system unittest
+{
+    import std.array : appender;
+    import std.exception : assertThrown;
+    import std.utf : byCodeUnit;
+
+    static void checkInvalid(string s)
+    {
+        ubyte[16] buf;
+        auto app = appender!(ubyte[]);
+        assertThrown!Base64Exception(Base64.decode(s));
+        assertThrown!Base64Exception(Base64.decode(s, buf[]));
+        assertThrown!Base64Exception(Base64.decode(s, app));
+        assertThrown!Base64Exception(Base64.decode(s.byCodeUnit));
+        assertThrown!Base64Exception(Base64.decode(s.byCodeUnit, buf[]));
+        assertThrown!Base64Exception(Base64.decode(s.byCodeUnit, app));
+    }
+
+    checkInvalid("====");
+    checkInvalid("Q===");
+    checkInvalid("Q=Q=");
+    checkInvalid("QQ=A");
+    checkInvalid("QQ==QUJD");
+    checkInvalid("QUI=QUJD");
+
+    // well-formed padding is still accepted
+    assert(Base64.decode("QQ==") == ['A']);
+    assert(Base64.decode("QUI=") == ['A', 'B']);
+    assert(Base64.decode("QUJDQQ==") == ['A', 'B', 'C', 'A']);
+    assert(Base64.decode("QUJDQQ==".byCodeUnit) == ['A', 'B', 'C', 'A']);
 }
