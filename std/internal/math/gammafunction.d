@@ -2543,12 +2543,18 @@ do
     if ( (x < 1.0L) || (x < a) )
         return 1.0L - gammaIncomplete(a,x);
 
-    // DAC (Cephes bug fix): This is necessary to avoid
-    // spurious nans, eg
-    // log(x)-x = NaN when x = real.infinity
     const real MAXLOGL =  1.1356523406294143949492E4L;
     if (x > MAXLOGL)
-        return igammaTemmeLarge(a, x, true);
+    {
+        // Temme's expansion is only valid for x close to a
+        if (x - a < 0.2L*a)
+            return igammaTemmeLarge(a, x, true);
+
+        // Chernoff bound: Q(a,x) <= exp(a - x + a*log(x/a)). Returning zero
+        // here also keeps the continued fraction from overflowing for huge x.
+        if (x - a - a*(log(x) - log(a)) > 2*MAXLOGL)
+            return 0.0L;
+    }
 
     real ax = a * log(x) - x - logGamma(a);
 //const real MINLOGL = -1.1355137111933024058873E4L;
@@ -2604,6 +2610,26 @@ do
     } while ( t > real.epsilon );
 
     return ans * ax;
+}
+
+@safe unittest
+{
+    // Reference values from the continued fraction, evaluated with 50 digits.
+    assert(isClose(gammaIncompleteCompl(10_000.0L, 12_500.0L), 3.68151971698766939247743945528e-119L, 1e-11L));
+    assert(isClose(gammaIncompleteCompl(12_000.0L, 14_300.0L), 1.81047198673867022808082742514e-87L, 1e-11L));
+    static if (real.min_exp <= -16_381)
+    {
+        assert(isClose(gammaIncompleteCompl(500.0L, 12_000.0L), 4.0612938405388164464050220196e-4308L, 1e-11L));
+        assert(isClose(gammaIncompleteCompl(1000.0L, 14_000.0L), 1.93493101465086030269490216111e-4503L, 1e-11L));
+    }
+
+    // The result was a negative number or NaN if x was large, but not close to a
+    foreach (a; [real.min_normal, 1e-10L, 0.5L, 1.0L, 500.0L, 1e4L])
+        foreach (x; [2e4L, 1e5L, 1e300L, real.max])
+        {
+            const q = gammaIncompleteCompl(a, x);
+            assert(q >= 0 && q < 1e-300L);
+        }
 }
 
 /** Inverse of complemented incomplete gamma integral
