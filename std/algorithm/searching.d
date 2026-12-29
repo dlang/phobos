@@ -3539,8 +3539,9 @@ in `range` (note the swapped arguments to `pred`).
 These functions may be used for computing arbitrary extrema by choosing `pred`
 appropriately. For corrrect functioning, `pred` must be a strict partial order,
 i.e. transitive (if `pred(a, b) && pred(b, c)` then `pred(a, c)`) and
-irreflexive (`pred(a, a)` is `false`). The $(LUCKY trichotomy property of
-inequality) is not required: these algorithms consider elements `a` and `b` equal
+irreflexive (`pred(a, a)` is `false`). The
+$(HTTPS en.wikipedia.org/wiki/Law_of_trichotomy, Law of trichotomy)
+is not required: these algorithms consider elements `a` and `b` equal
 (for the purpose of counting) if `pred` puts them in the same equivalence class,
 i.e. `!pred(a, b) && !pred(b, a)`.
 
