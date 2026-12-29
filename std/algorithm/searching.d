@@ -2170,11 +2170,11 @@ if (isForwardRange!R1 && isForwardRange!R2
             enum isDefaultPred = false;
 
         // Optimization in case the ranges are both SortedRanges.
-        // Binary search can be used to find the first occurrence
-        // of the first element of the needle in haystack.
-        // When it is found O(walklength(needle)) steps are performed.
+        // Binary search can be used to find the run of elements of haystack
+        // that are equivalent to the first element of the needle; any match
+        // has to start inside that run.
         // https://issues.dlang.org/show_bug.cgi?id=8829 enhancement
-        import std.algorithm.comparison : mismatch;
+        import std.algorithm.comparison : equal;
         import std.range : SortedRange;
         static if (is(R1 == R2)
                 && is(R1 : SortedRange!TT, TT)
@@ -2182,25 +2182,35 @@ if (isForwardRange!R1 && isForwardRange!R2
         {
             auto needleFirstElem = needle[0];
             auto partitions      = haystack.trisect(needleFirstElem);
-            auto firstElemLen    = partitions[1].length;
-            size_t count         = 0;
+            immutable runStart   = partitions[0].length;
+            immutable runLength  = partitions[1].length;
+            // Number of leading needle elements equivalent to its first one.
+            // Equivalent elements need not be equal, so they are compared
+            // one by one below.
+            immutable prefixLength = needleLength - needle.upperBound(needleFirstElem).length;
 
-            if (firstElemLen == 0)
+            if (prefixLength > runLength)
                 return haystack[$ .. $];
 
-            while (needle.front() == needleFirstElem)
+            if (prefixLength < needleLength)
             {
-                needle.popFront();
-                ++count;
-
-                if (count > firstElemLen)
-                    return haystack[$ .. $];
+                // The rest of the needle sorts after the run, so a match has
+                // to end its equivalent prefix exactly where the run ends.
+                immutable start = runStart + runLength - prefixLength;
+                if (start + needleLength <= haystack.length
+                        && equal(haystack[start .. start + needleLength], needle))
+                    return haystack[start .. $];
             }
-
-            auto m = mismatch(partitions[2], needle);
-
-            if (m[1].empty)
-                return haystack[partitions[0].length + partitions[1].length - count .. $];
+            else
+            {
+                // The whole needle is equivalent to its first element, so a
+                // match lies inside the run.
+                foreach (start; runStart .. runStart + runLength - needleLength + 1)
+                {
+                    if (equal(haystack[start .. start + needleLength], needle))
+                        return haystack[start .. $];
+                }
+            }
         }
         else static if (isRandomAccessRange!R2)
         {
@@ -2355,6 +2365,30 @@ if (isForwardRange!R1 && isForwardRange!R2
     assert(find(r1, r5).empty());
     assert(find(r1, r6).empty());
     assert(find(r1, r7).empty());
+}
+
+// find with a needle SortedRange: the needle may be made of a single repeated
+// value, and the sort order may treat unequal elements as equivalent
+@safe unittest
+{
+    import std.range : assumeSorted;
+
+    auto r1 = assumeSorted([1, 1, 1, 2]);
+    assert(find(r1, assumeSorted([1, 1])) == assumeSorted([1, 1, 1, 2]));
+    assert(find(r1, assumeSorted([1, 1, 1])) == assumeSorted([1, 1, 1, 2]));
+    assert(find(r1, assumeSorted([2])) == assumeSorted([2]));
+    assert(find(r1, assumeSorted([1, 1, 1, 1])).empty);
+
+    // sorted by tens: 10, 11 and 12 are equivalent but not equal
+    static auto byTens(int[] a) { return assumeSorted!"a / 10 < b / 10"(a); }
+    auto r2 = byTens([10, 11, 12, 20, 21]);
+    assert(find(r2, byTens([11, 12, 20])).release == [11, 12, 20, 21]);
+    assert(find(r2, byTens([10, 11])).release == [10, 11, 12, 20, 21]);
+    assert(find(r2, byTens([11, 12])).release == [11, 12, 20, 21]);
+    assert(find(r2, byTens([20, 21])).release == [20, 21]);
+    assert(find(r2, byTens([11, 20])).empty);
+    assert(find(r2, byTens([12, 10])).empty);
+    assert(find(byTens([11, 10, 20]), byTens([11, 20])).empty);
 }
 
 @safe unittest
