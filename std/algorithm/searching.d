@@ -1817,11 +1817,17 @@ if (isInputRange!InputRange &&
     import std.range : SortedRange;
     static if (is(InputRange : SortedRange!TT, TT) && isDefaultPred)
     {
-        auto lb = haystack.lowerBound(needle);
-        if (lb.length == haystack.length || haystack[lb.length] != needle)
-            return haystack[$ .. $];
-
-        return haystack[lb.length .. $];
+        // The sorting predicate may be coarser than `==`, so the element we
+        // look for can be anywhere in the run of elements equivalent to the
+        // needle, not only at its start.
+        // https://github.com/dlang/phobos/issues/10883
+        auto parts = haystack.trisect(needle);
+        foreach (i; 0 .. parts[1].length)
+        {
+            if (parts[1][i] == needle)
+                return haystack[parts[0].length + i .. $];
+        }
+        return haystack[$ .. $];
     }
     else static if (isNarrowString!R)
     {
@@ -2013,6 +2019,25 @@ if (isInputRange!InputRange &&
             }
         }
     }
+}
+
+// https://github.com/dlang/phobos/issues/10883
+@safe unittest
+{
+    import std.algorithm.sorting : sort;
+    import std.typecons : tuple;
+
+    // Sorted on the first field only, so elements that compare equivalent
+    // under the sorting predicate can still differ under `==`.
+    auto arr = [tuple(2, 2), tuple(2, 1), tuple(1, 5), tuple(3, 0)];
+    auto sr = arr.sort!((a, b) => a[0] < b[0]);
+    assert(sr.find(tuple(2, 1)).front == tuple(2, 1));
+    assert(sr.find(tuple(2, 2)).front == tuple(2, 2));
+    assert(sr.find(tuple(1, 5)).front == tuple(1, 5));
+    assert(sr.find(tuple(3, 0)).length == 1);
+    assert(sr.find(tuple(2, 3)).empty);
+    assert(sr.find(tuple(4, 0)).empty);
+    assert(sr.find(tuple(0, 0)).empty);
 }
 
 @safe unittest
