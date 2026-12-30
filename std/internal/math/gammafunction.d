@@ -2543,14 +2543,31 @@ do
     if ( (x < 1.0L) || (x < a) )
         return 1.0L - gammaIncomplete(a,x);
 
-    // DAC (Cephes bug fix): This is necessary to avoid
-    // spurious nans, eg
-    // log(x)-x = NaN when x = real.infinity
     const real MAXLOGL =  1.1356523406294143949492E4L;
     if (x > MAXLOGL)
-        return igammaTemmeLarge(a, x, true);
+    {
+        // Temme's expansion is only valid for x close to a
+        if (x - a < 0.2L*a)
+            return igammaTemmeLarge(a, x, true);
 
-    real ax = a * log(x) - x - logGamma(a);
+        // Chernoff bound: Q(a,x) <= exp(a - x + a*log(x/a)). Returning zero
+        // here also keeps the continued fraction from overflowing for huge x.
+        if (x - a - a*(log(x) - log(a)) > 2*MAXLOGL)
+            return 0.0L;
+    }
+
+    // x^^a * exp(-x) / gamma(a)
+    real ax;
+    if (a >= LN_GAMMA_STIRLING_LB)
+    {
+        // The terms of a*log(x) - x - logGamma(a) are much larger than their sum
+        // if a is large. Insert Stirling's formula and cancel them analytically.
+        const sigma = (x - a) / a;
+        ax = 0.5L*log(a / (2*PI)) - a*(sigma - log1p(sigma))
+            - poly(1.0L/a^^2, logGammaStirlingCoeffs) / a;
+    }
+    else
+        ax = a * log(x) - x - logGamma(a);
 //const real MINLOGL = -1.1355137111933024058873E4L;
 //  if ( ax < MINLOGL ) return 0; // underflow;
     ax = exp(ax);
@@ -2604,6 +2621,45 @@ do
     } while ( t > real.epsilon );
 
     return ans * ax;
+}
+
+@safe unittest
+{
+    // Reference values from the continued fraction, evaluated with 50 digits.
+    assert(isClose(gammaIncompleteCompl(10_000.0L, 12_500.0L), 3.68151971698766939247743945528e-119L, 1e-11L));
+    assert(isClose(gammaIncompleteCompl(12_000.0L, 14_300.0L), 1.81047198673867022808082742514e-87L, 1e-11L));
+    static if (real.min_exp <= -16_381)
+    {
+        assert(isClose(gammaIncompleteCompl(500.0L, 12_000.0L), 4.0612938405388164464050220196e-4308L, 1e-11L));
+        assert(isClose(gammaIncompleteCompl(1000.0L, 14_000.0L), 1.93493101465086030269490216111e-4503L, 1e-11L));
+    }
+
+    // The existing logGamma coefficients have approximately 64-bit precision.
+    enum eps = real.epsilon > 0x1p-63L ? real.epsilon : 0x1p-63L;
+
+    // The result must not increase by more than rounding where the method changes
+    // from Temme's expansion to the continued fraction, that is at x == 1.2*a.
+    assert(gammaIncompleteCompl(26_035.0L, 31_242.0L)
+        <= gammaIncompleteCompl(26_035.0L, nextDown(31_242.0L)) * (1 + eps));
+    static immutable real[3][] cases = [
+        [30.0L, 45.0L, 0.0073371992977965036286400724547544L],
+        [1000.0L, 1300.0L, 1.8736155715785551242055681977146e-18L],
+        [10_000.0L, 11_356.0L, 6.5542645651492923871307557666438e-39L],
+        [10_000.0L, 11_357.0L, 5.8120888049165570047191651695301e-39L],
+        [20_000.0L, 24_000.0L, 3.9419165386455482643819504249495e-156L],
+        [20_000.0L, 24_001.0L, 3.3358706925899177381432456772178e-156L],
+        [26_035.0L, 31_242.0L, 1.5994636394519195513874334781508e-202L],
+    ];
+    foreach (c; cases)
+        assert(isClose(gammaIncompleteCompl(c[0], c[1]), c[2], c[0] * eps));
+
+    // The result was a negative number or NaN if x was large, but not close to a
+    foreach (a; [real.min_normal, 1e-10L, 0.5L, 1.0L, 500.0L, 1e4L])
+        foreach (x; [2e4L, 1e5L, 1e300L, real.max])
+        {
+            const q = gammaIncompleteCompl(a, x);
+            assert(q >= 0 && q < 1e-300L);
+        }
 }
 
 /** Inverse of complemented incomplete gamma integral
