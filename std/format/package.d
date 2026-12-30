@@ -1798,6 +1798,7 @@ private void formatReflectTest(T)(ref T val, string fmt, string[] formatted, str
         formatReflectTest(a, "%s",              `[1, 2, 3, 4]`);
         formatReflectTest(a, "[%(%s; %)]",      `[1; 2; 3; 4]`);
         formatReflectTest(a, "[%(<%s>%| $ %)]", `[<1> $ <2> $ <3> $ <4>]`);
+        formatReflectTest(a, "[%(%s%| %% %)]", `[1 % 2 % 3 % 4]`);
     }
 
     void saTest()
@@ -1806,6 +1807,7 @@ private void formatReflectTest(T)(ref T val, string fmt, string[] formatted, str
         formatReflectTest(sa, "%s",              `[1, 2, 3, 4]`);
         formatReflectTest(sa, "[%(%s; %)]",      `[1; 2; 3; 4]`);
         formatReflectTest(sa, "[%(<%s>%| $ %)]", `[<1> $ <2> $ <3> $ <4>]`);
+        formatReflectTest(sa, "[%(%s%| %% %)]", `[1 % 2 % 3 % 4]`);
     }
 
     void aaTest()
@@ -1814,6 +1816,7 @@ private void formatReflectTest(T)(ref T val, string fmt, string[] formatted, str
         formatReflectTest(aa, "%s",                    [`[1:"hello", 2:"world"]`, `[2:"world", 1:"hello"]`]);
         formatReflectTest(aa, "[%(%s->%s, %)]",        [`[1->"hello", 2->"world"]`, `[2->"world", 1->"hello"]`]);
         formatReflectTest(aa, "{%([%s=%(%c%)]%|; %)}", [`{[1=hello]; [2=world]}`, `{[2=world]; [1=hello]}`]);
+        formatReflectTest(aa, "{%(%s->%s%| %% %)}", `[1->"hello" % 2->"world"]`, `[2->"world" % 1->"hello"]`);
     }
 
     import std.exception : assertCTFEable;
