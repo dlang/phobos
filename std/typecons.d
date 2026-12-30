@@ -3877,6 +3877,7 @@ struct Nullable(T)
         assert(a == 42);
         assert(c != 42);
     }
+
     @safe unittest
     {
         Nullable!int empty;
