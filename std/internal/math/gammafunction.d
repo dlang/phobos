@@ -2634,10 +2634,13 @@ do
         assert(isClose(gammaIncompleteCompl(1000.0L, 14_000.0L), 1.93493101465086030269490216111e-4503L, 1e-11L));
     }
 
-    // The result must not increase where the method changes from Temme's expansion
-    // to the continued fraction, that is at x == 1.2*a.
+    // The existing logGamma coefficients have approximately 64-bit precision.
+    enum eps = real.epsilon > 0x1p-63L ? real.epsilon : 0x1p-63L;
+
+    // The result must not increase by more than rounding where the method changes
+    // from Temme's expansion to the continued fraction, that is at x == 1.2*a.
     assert(gammaIncompleteCompl(26_035.0L, 31_242.0L)
-        <= gammaIncompleteCompl(26_035.0L, nextDown(31_242.0L)));
+        <= gammaIncompleteCompl(26_035.0L, nextDown(31_242.0L)) * (1 + eps));
     static immutable real[3][] cases = [
         [30.0L, 45.0L, 0.0073371992977965036286400724547544L],
         [1000.0L, 1300.0L, 1.8736155715785551242055681977146e-18L],
@@ -2648,7 +2651,7 @@ do
         [26_035.0L, 31_242.0L, 1.5994636394519195513874334781508e-202L],
     ];
     foreach (c; cases)
-        assert(isClose(gammaIncompleteCompl(c[0], c[1]), c[2], c[0] * real.epsilon));
+        assert(isClose(gammaIncompleteCompl(c[0], c[1]), c[2], c[0] * eps));
 
     // The result was a negative number or NaN if x was large, but not close to a
     foreach (a; [real.min_normal, 1e-10L, 0.5L, 1.0L, 500.0L, 1e4L])
