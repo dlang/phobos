@@ -3889,6 +3889,7 @@ struct Nullable(T)
         assert(n != a);
         assert(a != n);
     }
+
     @safe unittest
     {
         // Test constness
