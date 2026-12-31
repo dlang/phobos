@@ -1942,19 +1942,20 @@ is recommended if you want to process a complete file.
         swap(buf, buf2);
         for (;;)
         {
-            if (!readln(buf2, last) || endsWith(buf2, terminator))
-            {
-                if (buf.empty)
-                {
-                    buf = buf2;
-                }
-                else
-                {
-                    buf ~= buf2;
-                }
+            const eof = !readln(buf2, last);
+            if (buf.empty)
+                buf = buf2;
+            else
+                buf ~= buf2;
+
+            if (eof)
                 break;
-            }
-            buf ~= buf2;
+
+            const tailStart = buf.length > terminator.length * 4
+                ? buf.length - terminator.length * 4
+                : 0;
+            if (endsWith(buf[tailStart .. $], terminator))
+                break;
         }
         return buf.length;
     }
@@ -1980,11 +1981,22 @@ is recommended if you want to process a complete file.
             }
             assert(buf.length == 0);
         }
-    }
+      // Issue #10551: repeated-char terminator spanning buffer chunks
+        {
+            auto termFile = testFilename();
+            std.file.write(termFile, "XABAY");
+            scope(exit) std.file.remove(termFile);
 
+            auto tf = File(termFile);
+            char[] termBuf;
+            auto n = tf.readln(termBuf, "ABA");
+            assert(n == 4);
+            assert(termBuf == "XABA");
+        }
+        }
     /**
      * Reads formatted _data from the file using $(REF formattedRead, std,_format).
-     * Params:
+     * Params:  
      * format = The $(REF_ALTTEXT format string, formattedWrite, std, _format).
      * When passed as a compile-time argument, the string will be statically checked
      * against the argument types passed.
