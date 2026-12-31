@@ -1398,7 +1398,7 @@ if (is(DynamicArrayTypeOf!T) && !is(StringTypeOf!T) && !is(T == enum) && !hasToS
     int[0] empt = [];
     formatTest("(%s)", empt, "([])");
 }
-private void putSep(Writer, S)(ref Writer w, S sep)
+package void unescapePercentSep(S, Sink)(S sep, ref Sink sink)
 {
     import std.range.primitives : put;
 
@@ -1408,14 +1408,23 @@ private void putSep(Writer, S)(ref Writer w, S sep)
         if (sep[i] == '%' && sep[i + 1] == '%')
         {
             if (start < i)
-                put(w, sep[start .. i]);
-            put(w, '%');
+                put(sink, sep[start .. i]);
+            put(sink, '%');
             ++i;
             start = i + 1;
         }
     }
     if (start < sep.length)
-        put(w, sep[start .. $]);
+        put(sink, sep[start .. $]);
+}
+
+private void putSep(Writer, S)(ref Writer w, S sep)
+{
+    import std.array : appender;
+
+    auto buf = appender!(typeof(sep))();
+    unescapePercentSep(sep, buf);
+    w.put(buf.data);
 }
 
 // input range formatting
