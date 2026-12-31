@@ -3848,6 +3848,11 @@ struct Nullable(T)
     bool opEquals(this This, Rhs)(auto ref Rhs rhs)
     if (is(CommonType!(This, Rhs) == void) && is(typeof(this.get == rhs)))
     {
+        static if (is(Rhs : Nullable!U, U))
+        {
+        	if (_isNull)
+        		return rhs.isNull || this == rhs.get;
+        }
         return _isNull ? false : rhs == _value.payload;
     }
 
@@ -3871,6 +3876,18 @@ struct Nullable(T)
         assert(empty != 42);
         assert(a == 42);
         assert(c != 42);
+    }
+
+    @safe unittest
+    {
+        Nullable!int empty;
+        Nullable!int a = 42;
+        Nullable!(Nullable!int) n = empty;
+
+        assert(n == empty);
+        assert(empty == n);
+        assert(n != a);
+        assert(a != n);
     }
 
     @safe unittest
