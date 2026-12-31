@@ -4972,17 +4972,22 @@ struct lines
 
         alias Parms = Parameters!(dg);
         enum duplicate = is(Parms[$ - 1] : immutable(ubyte)[]);
-        int result = 1;
+        int result = 0;
         int c = void;
         _FLOCK(f._p.handle);
         scope(exit) _FUNLOCK(f._p.handle);
         ubyte[] buffer;
         static if (Parms.length == 2)
             Parms[0] line = 0;
-        while ((c = _FGETC(cast(_iobuf*) f._p.handle)) != -1)
+        do
         {
-            buffer ~= to!(ubyte)(c);
-            if (c == terminator)
+            c = _FGETC(cast(_iobuf*) f._p.handle);
+            if (c != -1)
+                buffer ~= to!(ubyte)(c);
+            else if (!f.eof)
+                throw new StdioException("Error in reading file");
+            // the last line may lack a terminator
+            if (c == terminator || (c == -1 && buffer.length))
             {
                 static if (duplicate)
                     auto arg = assumeUnique(buffer);
@@ -5005,8 +5010,7 @@ struct lines
                     buffer.length = 0;
             }
         }
-        // can only reach when _FGETC returned -1
-        if (!f.eof) throw new StdioException("Error in reading file"); // error occurred
+        while (c != -1);
         return result;
     }
 }
@@ -5154,8 +5158,19 @@ struct lines
             else assert(false);
             ++i;
         }
+        assert(i == 3);
         f.close();
 
+        // test leaving the loop early
+        f.open(deleteme, "r");
+        i = 0;
+        foreach (T line; lines(f))
+        {
+            ++i;
+            break;
+        }
+        assert(i == 1);
+        f.close();
     }
 
     static foreach (T; AliasSeq!(ubyte[]))
@@ -5173,6 +5188,7 @@ struct lines
             else assert(false);
             ++i;
         }
+        assert(i == 3);
         f.close();
     }
 }
