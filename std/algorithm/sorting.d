@@ -3594,6 +3594,20 @@ if (isRandomAccessRange!(Range) && hasLength!Range &&
     assert(topN!"a[0] > b[0]"(zip(a, b), 2).equal([tuple(20, "a"), tuple(30, "b")]));
 }
 
+// https://github.com/dlang/phobos/issues/11201
+@safe pure nothrow @nogc unittest
+{
+    // long enough, and asked at enough places, to reach every sampling strategy
+    double[200] a;
+    foreach (nth; 0 .. a.length)
+    {
+        foreach (i, ref e; a)
+            e = (i * 73) % a.length;
+        topN(a[], nth);
+        assert(a[nth] == nth);
+    }
+}
+
 private @trusted
 void topNImpl(alias less, R)(R r, size_t n, ref bool useSampling)
 {
@@ -3626,8 +3640,10 @@ void topNImpl(alias less, R)(R r, size_t n, ref bool useSampling)
         }
         else if (n * 16 <= (r.length - 1) * 7)
         {
-            pivot = topNPartitionOffMedian!(less, No.leanRight)
-                (r, n, useSampling);
+            immutable s = topNSampleOffMedian!(less, No.leanRight)(r, n, useSampling);
+            bool innerSampling = useSampling; // a copy: what the sample learns stays there
+            topNImpl!less(r[s.lo .. s.hi], s.nth, innerSampling);
+            pivot = expandPartition!less(r, s.lo, s.lo + s.nth, s.hi);
             // Quality check
             if (useSampling)
             {
@@ -3646,8 +3662,10 @@ void topNImpl(alias less, R)(R r, size_t n, ref bool useSampling)
         }
         else if (n * 16 >= (r.length - 1) * 9)
         {
-            pivot = topNPartitionOffMedian!(less, Yes.leanRight)
-                (r, n, useSampling);
+            immutable s = topNSampleOffMedian!(less, Yes.leanRight)(r, n, useSampling);
+            bool innerSampling = useSampling; // a copy: what the sample learns stays there
+            topNImpl!less(r[s.lo .. s.hi], s.nth, innerSampling);
+            pivot = expandPartition!less(r, s.lo, s.lo + s.nth, s.hi);
             // Quality check
             if (useSampling)
             {
@@ -3666,7 +3684,10 @@ void topNImpl(alias less, R)(R r, size_t n, ref bool useSampling)
         }
         else
         {
-            pivot = topNPartition!less(r, n, useSampling);
+            immutable s = topNSample!less(r, n, useSampling);
+            bool innerSampling = useSampling; // a copy: what the sample learns stays there
+            topNImpl!less(r[s.lo .. s.hi], s.nth, innerSampling);
+            pivot = expandPartition!less(r, s.lo, s.lo + s.nth, s.hi);
             // Quality check
             if (useSampling &&
                 (pivot * 9 < r.length * 2 || pivot * 9 > r.length * 7))
@@ -3694,9 +3715,16 @@ void topNImpl(alias less, R)(R r, size_t n, ref bool useSampling)
     }
 }
 
-private size_t topNPartition(alias lp, R)(R r, size_t n, bool useSampling)
+// The subrange `lo .. hi` to select the `nth` element of, to get a pivot
+private struct TopNSample
 {
-    import std.format : format;
+    size_t lo, hi, nth;
+}
+
+// The samplers leave that selection to topNImpl: were they to call it, the
+// mutual recursion would keep its attributes from being inferred.
+private TopNSample topNSample(alias lp, R)(R r, size_t n, bool useSampling)
+{
     assert(r.length >= 9 && n < r.length, "length must be longer than 8"
         ~ " and n must be less than r.length");
     immutable ninth = r.length / 9;
@@ -3708,10 +3736,9 @@ private size_t topNPartition(alias lp, R)(R r, size_t n, bool useSampling)
     immutable lo = r.length / 2 - pivot, hi = lo + ninth;
     // We have either one straggler on the left, one on the right, or none.
     assert(lo - (r.length - hi) <= 1 || (r.length - hi) - lo <= 1,
-        format!"straggler check failed lo %s, r.length %s, hi %s"(lo, r.length, hi));
-    assert(lo >= ninth * 4, format!"lo %s >= ninth * 4 %s"(lo, ninth * 4));
-    assert(r.length - hi >= ninth * 4,
-        format!"r.length %s - hi %s >= ninth * 4 %s"(r.length, hi, ninth * 4));
+        "straggler check failed");
+    assert(lo >= ninth * 4, "lo must be at least ninth * 4");
+    assert(r.length - hi >= ninth * 4, "r.length - hi must be at least ninth * 4");
 
     // Partition in groups of 3, and the mid tertile again in groups of 3
     if (!useSampling)
@@ -3721,21 +3748,17 @@ private size_t topNPartition(alias lp, R)(R r, size_t n, bool useSampling)
     // Get the median of medians of medians
     // Map the full interval of n to the full interval of the ninth
     pivot = (n * (ninth - 1)) / (r.length - 1);
-    topNImpl!lp(r[lo .. hi], pivot, useSampling);
-    return expandPartition!lp(r, lo, pivot + lo, hi);
+    return TopNSample(lo, hi, pivot);
 }
 
 private void p3(alias less, Range)(Range r, size_t lo, immutable size_t hi)
 {
-    import std.format : format;
-    assert(lo <= hi && hi < r.length,
-        format!"lo %s <= hi %s && hi < r.length %s"(lo, hi, r.length));
+    assert(lo <= hi && hi < r.length, "lo <= hi && hi < r.length");
     immutable ln = hi - lo;
     for (; lo < hi; ++lo)
     {
-        assert(lo >= ln, format!"lo %s >= ln %s"(lo, ln));
-        assert(lo + ln < r.length, format!"lo %s + ln %s < r.length %s"(
-            lo, ln, r.length));
+        assert(lo >= ln, "lo >= ln");
+        assert(lo + ln < r.length, "lo + ln < r.length");
         medianOf!less(r, lo - ln, lo, lo + ln);
     }
 }
@@ -3743,15 +3766,12 @@ private void p3(alias less, Range)(Range r, size_t lo, immutable size_t hi)
 private void p4(alias less, Flag!"leanRight" f, Range)
     (Range r, size_t lo, immutable size_t hi)
 {
-    import std.format : format;
-    assert(lo <= hi && hi < r.length, format!"lo %s <= hi %s && hi < r.length %s"(
-        lo, hi, r.length));
+    assert(lo <= hi && hi < r.length, "lo <= hi && hi < r.length");
     immutable ln = hi - lo, _2ln = ln * 2;
     for (; lo < hi; ++lo)
     {
-        assert(lo >= ln, format!"lo %s >= ln %s"(lo, ln));
-        assert(lo + ln < r.length, format!"lo %s + ln %s < r.length %s"(
-            lo, ln, r.length));
+        assert(lo >= ln, "lo >= ln");
+        assert(lo + ln < r.length, "lo + ln < r.length");
         static if (f == Yes.leanRight)
             medianOf!(less, f)(r, lo - _2ln, lo - ln, lo, lo + ln);
         else
@@ -3759,7 +3779,7 @@ private void p4(alias less, Flag!"leanRight" f, Range)
     }
 }
 
-private size_t topNPartitionOffMedian(alias lp, Flag!"leanRight" f, R)
+private TopNSample topNSampleOffMedian(alias lp, Flag!"leanRight" f, R)
     (R r, size_t n, bool useSampling)
 {
     assert(r.length >= 12, "The length of r must be greater than 11");
@@ -3781,8 +3801,7 @@ private size_t topNPartitionOffMedian(alias lp, Flag!"leanRight" f, R)
     // Get the median of medians of medians
     // Map the full interval of n to the full interval of the ninth
     immutable pivot = (n * (_12 - 1)) / (r.length - 1);
-    topNImpl!lp(r[lo .. hi], pivot, useSampling);
-    return expandPartition!lp(r, lo, pivot + lo, hi);
+    return TopNSample(lo, hi, pivot);
 }
 
 /*
