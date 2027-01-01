@@ -1108,7 +1108,7 @@ Complex!T acos(T)(Complex!T z)  @safe pure nothrow @nogc
 {
     static import std.math;
     auto as = asin(z);
-    return Complex!T(T(std.math.PI_2) - as.re, as.im);
+    return Complex!T(T(std.math.PI_2) - as.re, -as.im);
 }
 
 ///
@@ -1127,6 +1127,19 @@ Complex!T acos(T)(Complex!T z)  @safe pure nothrow @nogc
     import std.math.constants : PI;
     version (DigitalMars) {} else // Disabled because of https://issues.dlang.org/show_bug.cgi?id=21376
     assert(isClose(acos(complex(0.5f)), float(PI) / 3));
+}
+
+// https://github.com/dlang/phobos/issues/11244
+@safe pure nothrow unittest
+{
+    import std.math.operations : isClose;
+
+    // Reference values from C cacos
+    const w = acos(complex(0.5, 1.0));
+    assert(isClose(w.re, 1.2213572639376833) && isClose(w.im, -0.9261330313501825));
+
+    foreach (z; [complex(0.5, 1.0), complex(-0.5, 1.0), complex(0.5, -1.0), complex(-0.5, -1.0)])
+        assert(isClose(cos(acos(z)), z));
 }
 
 /// ditto
