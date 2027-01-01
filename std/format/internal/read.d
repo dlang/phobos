@@ -343,6 +343,15 @@ in (spec.spec == '(', "spec.spec must be '(' not " ~ spec.spec)
             if (spec.sep !is null)
                 fmt.readUpToNextSpec(input);
             auto sep = spec.sep !is null ? spec.sep : fmt.trailing;
+            if (!sep.empty)
+            {
+                import std.array : appender;
+                import std.format.internal.write : unescapePercentSep;
+
+                auto sepBuf = appender!(typeof(sep))();
+                unescapePercentSep(sep, sepBuf);
+                sep = sepBuf.data;
+            }
 
             if (checkEnd())
                 break;

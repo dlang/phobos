@@ -1398,6 +1398,34 @@ if (is(DynamicArrayTypeOf!T) && !is(StringTypeOf!T) && !is(T == enum) && !hasToS
     int[0] empt = [];
     formatTest("(%s)", empt, "([])");
 }
+package void unescapePercentSep(S, Sink)(S sep, ref Sink sink)
+{
+    import std.range.primitives : put;
+
+    size_t start = 0;
+    for (size_t i = 0; i + 1 < sep.length; ++i)
+    {
+        if (sep[i] == '%' && sep[i + 1] == '%')
+        {
+            if (start < i)
+                put(sink, sep[start .. i]);
+            put(sink, '%');
+            ++i;
+            start = i + 1;
+        }
+    }
+    if (start < sep.length)
+        put(sink, sep[start .. $]);
+}
+
+private void putSep(Writer, S)(ref Writer w, S sep)
+{
+    import std.array : appender;
+
+    auto buf = appender!(typeof(sep))();
+    unescapePercentSep(sep, buf);
+    w.put(buf.data);
+}
 
 // input range formatting
 private void formatRange(Writer, T, Char)(ref Writer w, ref T val, scope const ref FormatSpec!Char f)
@@ -1566,13 +1594,13 @@ if (isInputRange!T)
             }
             else
             {
-                if (f.sep !is null)
+               if (f.sep !is null)
                 {
                     put(w, fmt.trailing);
                     val.popFront();
                     if (val.empty)
                         break;
-                    put(w, f.sep);
+                    putSep(w, f.sep);
                 }
                 else
                 {
@@ -1710,11 +1738,11 @@ if (is(AssocArrayTypeOf!T) && !is(T == enum) && !hasToString!(T, Char))
             }
         }
 
-        if (f.sep !is null)
+       if (f.sep !is null)
         {
             fmt.writeUpToNextSpec(w);
             if (++i != end)
-                put(w, f.sep);
+                putSep(w, f.sep);
         }
         else
         {
