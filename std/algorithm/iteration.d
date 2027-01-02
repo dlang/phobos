@@ -3840,6 +3840,8 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
         {
             Unqual!(ElementType!RoR) _currentBack;
             bool reachedFinalElement;
+            // Whether popBack may have consumed elements of _currentBack.
+            bool usedCurrentBack;
         }
 
         this(RoR items, ElementType!RoR current)
@@ -3864,6 +3866,13 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                 import core.lifetime : move;
 
                 currentBack.move(_currentBack);
+            }
+
+            void replaceCurrentWithBack() scope @trusted
+            {
+                import core.lifetime : move;
+
+                _currentBack.move(_current);
             }
         }
 
@@ -3905,6 +3914,13 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                 assert(!_items.empty, "Attempting to popFront an empty joiner.");
                 _items.popFront();
                 mixin(popFrontEmptyElements);
+                static if (isBidirectional)
+                {
+                    // Front and back share the final subrange, so go on with
+                    // what popBack left of it.
+                    if (usedCurrentBack && !_items.empty && checkFinalElement)
+                        replaceCurrentWithBack();
+                }
             }
         }
 
@@ -3947,6 +3963,7 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                     else
                         r.replaceCurrentBack(_currentBack.save);
                     r.reachedFinalElement = reachedFinalElement;
+                    r.usedCurrentBack = usedCurrentBack;
                 }
                 return r;
             }
@@ -3987,7 +4004,7 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                         reachedFinalElement = true;
                 }
 
-                return false;
+                return reachedFinalElement;
             }
 
             @property auto ref back()
@@ -4005,7 +4022,10 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                 if (checkFinalElement)
                     _current.popBack();
                 else
+                {
                     _currentBack.popBack();
+                    usedCurrentBack = true;
+                }
 
                 bool isEmpty = reachedFinalElement ? _current.empty : _currentBack.empty;
                 if (isEmpty)
@@ -4024,21 +4044,15 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
                 }
                 if (!_items.empty)
                 {
-                    checkFinalElement;
-                    // We cannot export .save method unless we ensure subranges are not
-                    // consumed when a .save'd copy of ourselves is iterated over. So
-                    // we need to .save each subrange we traverse.
-                    static if (isForwardRange!RoR && isForwardRange!(ElementType!RoR))
+                    // Front and back share the final subrange: _current already
+                    // refers to it, and popFront may have consumed some of it.
+                    if (!checkFinalElement)
                     {
-                        if (reachedFinalElement)
-                            replaceCurrent(_items.back.save);
-                        else
+                        // We cannot export .save method unless we ensure subranges are not
+                        // consumed when a .save'd copy of ourselves is iterated over. So
+                        // we need to .save each subrange we traverse.
+                        static if (isForwardRange!RoR && isForwardRange!(ElementType!RoR))
                             replaceCurrentBack(_items.back.save);
-                    }
-                    else
-                    {
-                        if (reachedFinalElement)
-                            replaceCurrent(_items.back);
                         else
                             replaceCurrentBack(_items.back);
                     }
@@ -4477,6 +4491,76 @@ if (isInputRange!RoR && isInputRange!(Unqual!(ElementType!RoR)))
 @safe pure unittest
 {
     assert([[0]].joiner.save.back == 0);
+}
+
+// test every order of popFront and popBack
+@safe unittest
+{
+    import std.algorithm.comparison : equal;
+
+    static void test(R)(R r, int[] expected)
+    {
+        foreach (order; 0 .. 1 << expected.length)
+        {
+            auto j = r.save;
+            auto rest = expected;
+            foreach (i; 0 .. expected.length)
+            {
+                assert(j.front == rest[0]);
+                assert(j.back == rest[$ - 1]);
+                assert(j.save.equal(rest));
+                if (order & (1 << i))
+                {
+                    j.popFront();
+                    rest = rest[1 .. $];
+                }
+                else
+                {
+                    j.popBack();
+                    rest = rest[0 .. $ - 1];
+                }
+            }
+            assert(j.empty);
+        }
+    }
+
+    auto expected = [1, 2, 3, 4, 5];
+    foreach (arr; [
+        [[1, 2, 3, 4, 5]],
+        [[1, 2, 3], [4, 5]],
+        [[1], [2, 3, 4], [5]],
+        [[1, 2], [], [3, 4, 5]],
+        [[], [1, 2], [3], [], [4, 5], []],
+    ])
+    {
+        test(arr.joiner, expected);
+        // an outer range without a length
+        test(arr.filterBidirectional!(a => true).joiner, expected);
+    }
+}
+
+// popFront and popBack can be called on a scope joiner
+@safe unittest
+{
+    int[][2] arr = [[1, 2], [3]];
+    scope j = arr[].joiner;
+    j.popFront();
+    j.popBack();
+    assert(j.front == 2 && j.back == 2);
+}
+
+// functions that use both ends of a joiner
+@safe unittest
+{
+    import std.algorithm.comparison : equal;
+    import std.algorithm.mutation : reverse, strip;
+
+    assert(["a ", " b "].joiner.strip(' ').equal("a  b"));
+    assert([" ", " b  "].joiner.strip(' ').equal("b"));
+
+    auto a = [[1, 2, 3], [4, 5]];
+    a.joiner.reverse;
+    assert(a == [[5, 4, 3], [2, 1]]);
 }
 
 // https://issues.dlang.org/show_bug.cgi?id=22561
